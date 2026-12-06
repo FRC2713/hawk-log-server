@@ -62,10 +62,18 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 pub(super) async fn handle(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let message: Value = match serde_json::from_slice(&body) {
         Ok(message) => message,
-        Err(_) => return Json(rpc_error(Value::Null, -32700, "Send one JSON-RPC message")).into_response(),
+        Err(_) => {
+            return Json(rpc_error(Value::Null, -32700, "Send one JSON-RPC message"))
+                .into_response();
+        }
     };
     if message.is_array() {
-        return Json(rpc_error(Value::Null, -32600, "Send one message per request; batches aren't supported")).into_response();
+        return Json(rpc_error(
+            Value::Null,
+            -32600,
+            "Send one message per request; batches aren't supported",
+        ))
+        .into_response();
     }
     let Some(id) = message.get("id").cloned() else {
         // Notifications and responses need no reply.
@@ -78,16 +86,20 @@ pub(super) async fn handle(State(state): State<Arc<AppState>>, body: Bytes) -> R
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools() })),
         "tools/call" => Ok(call(&state, &params).await),
-        "resources/list" => Ok(json!({ "resources": GUIDES.iter().map(|(topic, description, _)| json!({
+        "resources/list" => Ok(
+            json!({ "resources": GUIDES.iter().map(|(topic, description, _)| json!({
             "uri": format!("hawk-scope://guide/{topic}"),
             "name": topic,
             "description": description,
             "mimeType": "text/markdown",
-        })).collect::<Vec<_>>() })),
+        })).collect::<Vec<_>>() }),
+        ),
         "resources/read" => {
             let uri = params["uri"].as_str().unwrap_or_default();
             match uri.strip_prefix("hawk-scope://guide/").and_then(guide) {
-                Some(text) => Ok(json!({"contents":[{"uri":uri,"mimeType":"text/markdown","text":text}]})),
+                Some(text) => {
+                    Ok(json!({"contents":[{"uri":uri,"mimeType":"text/markdown","text":text}]}))
+                }
                 None => Err((-32002, "No guide has this address")),
             }
         }
@@ -115,14 +127,23 @@ fn initialize(params: &Value) -> Value {
 }
 
 fn guide(topic: &str) -> Option<&'static str> {
-    GUIDES.iter().find(|(t, ..)| *t == topic).map(|(.., text)| *text)
+    GUIDES
+        .iter()
+        .find(|(t, ..)| *t == topic)
+        .map(|(.., text)| *text)
 }
 
 fn string(description: &str) -> Value {
     json!({"type":"string","description":description})
 }
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str], read_only: bool) -> Value {
+fn tool(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+    read_only: bool,
+) -> Value {
     json!({
         "name": name,
         "description": description,
@@ -134,19 +155,58 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str], rea
 fn tools() -> Vec<Value> {
     let robot = string("Robot ID from list_robots");
     vec![
-        tool("read_guide", "Read a guide before relying on results: query (relations, examples, filled values, outcomes), recipes (tested SQL), knowledge or history.",
-            json!({"topic":{"type":"string","enum":GUIDES.iter().map(|(t, ..)| *t).collect::<Vec<_>>()}}), &["topic"], true),
-        tool("list_robots", "List robots with their IDs, names, seasons and teams.", json!({}), &[], true),
-        tool("discover", "Start here for a robot: published relations, readable column names with sessions, sources and types, and ready-to-run example SQL for common tasks.",
-            json!({"robot":robot}), &["robot"], true),
-        tool("find_fields", "Find a robot's columns from everyday words, such as 'shooter speed' or 'battery voltage'. Synonyms match (flywheel/shooter, gyro/heading). Inspect the candidates in discover before choosing one.",
-            json!({"robot":robot,"text":string("Words describing the signal"),"limit":{"type":"integer","minimum":1,"maximum":100}}), &["robot","text"], true),
-        tool("catalog", "List catalog entries of one kind, optionally for one robot.",
-            json!({"kind":{"type":"string","enum":CATALOGS},"robot":robot}), &["kind"], true),
-        tool("schema", "One robot's raw relation, fields with types, and signal names.", json!({"robot":robot}), &["robot"], true),
-        tool("search_sessions", "Find sessions by label, event or match text, such as 'Q48' or 'practice'. Labels are not identities; use the returned keys.",
-            json!({"text":string("Text to find"),"robot":robot}), &["text"], true),
-        tool("query", "Run one read-only SELECT or WITH against observations, epochs or signals relations from discover. Scope it with explicit robot, session and source predicates and name only the columns you need. Returns columns, rows, complete, run_id and snapshot_id.",
+        tool(
+            "read_guide",
+            "Read a guide before relying on results: query (relations, examples, filled values, outcomes), recipes (tested SQL), knowledge or history.",
+            json!({"topic":{"type":"string","enum":GUIDES.iter().map(|(t, ..)| *t).collect::<Vec<_>>()}}),
+            &["topic"],
+            true,
+        ),
+        tool(
+            "list_robots",
+            "List robots with their IDs, names, seasons and teams.",
+            json!({}),
+            &[],
+            true,
+        ),
+        tool(
+            "discover",
+            "Start here for a robot: published relations, readable column names with sessions, sources and types, and ready-to-run example SQL for common tasks.",
+            json!({"robot":robot}),
+            &["robot"],
+            true,
+        ),
+        tool(
+            "find_fields",
+            "Find a robot's columns from everyday words, such as 'shooter speed' or 'battery voltage'. Synonyms match (flywheel/shooter, gyro/heading). Inspect the candidates in discover before choosing one.",
+            json!({"robot":robot,"text":string("Words describing the signal"),"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            &["robot", "text"],
+            true,
+        ),
+        tool(
+            "catalog",
+            "List catalog entries of one kind, optionally for one robot.",
+            json!({"kind":{"type":"string","enum":CATALOGS},"robot":robot}),
+            &["kind"],
+            true,
+        ),
+        tool(
+            "schema",
+            "One robot's raw relation, fields with types, and signal names.",
+            json!({"robot":robot}),
+            &["robot"],
+            true,
+        ),
+        tool(
+            "search_sessions",
+            "Find sessions by label, event or match text, such as 'Q48' or 'practice'. Labels are not identities; use the returned keys.",
+            json!({"text":string("Text to find"),"robot":robot}),
+            &["text"],
+            true,
+        ),
+        tool(
+            "query",
+            "Run one read-only SELECT or WITH against observations, epochs or signals relations from discover. Scope it with explicit robot, session and source predicates and name only the columns you need. Returns columns, rows, complete, run_id and snapshot_id.",
             json!({
                 "sql": string("One SELECT or WITH statement"),
                 "max_rows": {"type":"integer","minimum":1,"maximum":MAX_ROWS,"description":format!("Rows to return; default {DEFAULT_ROWS}")},
@@ -156,17 +216,59 @@ fn tools() -> Vec<Value> {
                 "robot": string("Requested robot, kept in history; not a predicate"),
                 "session": string("Requested session, kept in history; not a predicate"),
                 "source": string("Requested source, kept in history; not a predicate"),
-            }), &["sql"], false),
-        tool("history_search", "Find earlier queries by text, outcome or scope. Inspection never runs SQL.",
-            json!({"text":string("Literal text"),"outcome":string("Outcome, such as complete"),"robot":robot,"session":string("Session ID"),"source":string("Source ID"),"before":string("Earlier than this history ID"),"limit":{"type":"integer","minimum":1,"maximum":100}}), &[], true),
-        tool("history_get", "Show one earlier query's SQL, limits, outcome and context without running it.", json!({"id":string("History ID")}), &["id"], true),
-        tool("history_rerun", "Run an earlier query's exact SQL and limits again, linked to it. Only when the user asks for a rerun.", json!({"id":string("History ID")}), &["id"], false),
-        tool("knowledge_search", "Search sourced knowledge notes for a robot or season before analysis.",
-            json!({"text":string("Words to match"),"robot":robot,"season":{"type":"integer"},"limit":{"type":"integer","minimum":1,"maximum":100}}), &[], true),
-        tool("knowledge_get", "Read one knowledge note with its sources and revision.", json!({"id":string("Note ID")}), &["id"], true),
-        tool("knowledge_operation", "Check whether a knowledge save with this operation ID was committed.", json!({"operation_id":string("Operation ID")}), &["operation_id"], true),
-        tool("knowledge_save", "Create or update a knowledge note. Read the knowledge guide first for the request shape; reuse an operation ID only with identical input.",
-            json!({"request":{"type":"object","description":"The save request from the knowledge guide"}}), &["request"], false),
+            }),
+            &["sql"],
+            false,
+        ),
+        tool(
+            "history_search",
+            "Find earlier queries by text, outcome or scope. Inspection never runs SQL.",
+            json!({"text":string("Literal text"),"outcome":string("Outcome, such as complete"),"robot":robot,"session":string("Session ID"),"source":string("Source ID"),"before":string("Earlier than this history ID"),"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            &[],
+            true,
+        ),
+        tool(
+            "history_get",
+            "Show one earlier query's SQL, limits, outcome and context without running it.",
+            json!({"id":string("History ID")}),
+            &["id"],
+            true,
+        ),
+        tool(
+            "history_rerun",
+            "Run an earlier query's exact SQL and limits again, linked to it. Only when the user asks for a rerun.",
+            json!({"id":string("History ID")}),
+            &["id"],
+            false,
+        ),
+        tool(
+            "knowledge_search",
+            "Search sourced knowledge notes for a robot or season before analysis.",
+            json!({"text":string("Words to match"),"robot":robot,"season":{"type":"integer"},"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            &[],
+            true,
+        ),
+        tool(
+            "knowledge_get",
+            "Read one knowledge note with its sources and revision.",
+            json!({"id":string("Note ID")}),
+            &["id"],
+            true,
+        ),
+        tool(
+            "knowledge_operation",
+            "Check whether a knowledge save with this operation ID was committed.",
+            json!({"operation_id":string("Operation ID")}),
+            &["operation_id"],
+            true,
+        ),
+        tool(
+            "knowledge_save",
+            "Create or update a knowledge note. Read the knowledge guide first for the request shape; reuse an operation ID only with identical input.",
+            json!({"request":{"type":"object","description":"The save request from the knowledge guide"}}),
+            &["request"],
+            false,
+        ),
     ]
 }
 
@@ -228,8 +330,12 @@ async fn run(state: &Arc<AppState>, name: &str, arguments: Value) -> Result<Valu
     let data = match name {
         "read_guide" => {
             let Topic { topic } = parse(arguments)?;
-            let text = guide(&topic)
-                .ok_or_else(|| Error::new("invalid_arguments", "Choose query, recipes, knowledge or history"))?;
+            let text = guide(&topic).ok_or_else(|| {
+                Error::new(
+                    "invalid_arguments",
+                    "Choose query, recipes, knowledge or history",
+                )
+            })?;
             json!(text)
         }
         "list_robots" => {
@@ -241,7 +347,10 @@ async fn run(state: &Arc<AppState>, name: &str, arguments: Value) -> Result<Valu
         }
         "discover" => {
             let Robot { robot } = parse(arguments)?;
-            blocking(state, QUERY_TIMEOUT, move |l, c| l.readable_names(Some(&robot), c)).await?
+            blocking(state, QUERY_TIMEOUT, move |l, c| {
+                l.readable_names(Some(&robot), c)
+            })
+            .await?
         }
         "find_fields" => {
             let q: FieldQuery = parse(arguments)?;
@@ -252,7 +361,10 @@ async fn run(state: &Arc<AppState>, name: &str, arguments: Value) -> Result<Valu
         }
         "catalog" => {
             let Kind { kind, robot } = parse(arguments)?;
-            blocking(state, QUERY_TIMEOUT, move |l, c| l.discover(&kind, robot.as_deref(), c)).await?
+            blocking(state, QUERY_TIMEOUT, move |l, c| {
+                l.discover(&kind, robot.as_deref(), c)
+            })
+            .await?
         }
         "schema" => {
             let Robot { robot } = parse(arguments)?;
@@ -260,7 +372,10 @@ async fn run(state: &Arc<AppState>, name: &str, arguments: Value) -> Result<Valu
         }
         "search_sessions" => {
             let q: SessionSearch = parse(arguments)?;
-            blocking(state, QUERY_TIMEOUT, move |l, c| l.search_sessions(&q.text, q.robot.as_deref(), c)).await?
+            blocking(state, QUERY_TIMEOUT, move |l, c| {
+                l.search_sessions(&q.text, q.robot.as_deref(), c)
+            })
+            .await?
         }
         "query" => {
             let mut request: QueryRequest = parse(arguments)?;
@@ -270,7 +385,10 @@ async fn run(state: &Arc<AppState>, name: &str, arguments: Value) -> Result<Valu
         }
         "history_search" => {
             let q: HistoryQuery = parse(arguments)?;
-            blocking(state, QUERY_TIMEOUT, move |l, c| l.history_search(&q.into(), c)).await?
+            blocking(state, QUERY_TIMEOUT, move |l, c| {
+                l.history_search(&q.into(), c)
+            })
+            .await?
         }
         "history_get" => {
             let Id { id } = parse(arguments)?;
@@ -283,7 +401,14 @@ async fn run(state: &Arc<AppState>, name: &str, arguments: Value) -> Result<Valu
         "knowledge_search" => {
             let q: KnowledgeQuery = parse(arguments)?;
             blocking(state, QUERY_TIMEOUT, move |l, c| {
-                l.knowledge_search(&q.text, q.robot.as_deref(), q.season, q.all, q.limit.unwrap_or(20), c)
+                l.knowledge_search(
+                    &q.text,
+                    q.robot.as_deref(),
+                    q.season,
+                    q.all,
+                    q.limit.unwrap_or(20),
+                    c,
+                )
             })
             .await?
         }
@@ -293,13 +418,24 @@ async fn run(state: &Arc<AppState>, name: &str, arguments: Value) -> Result<Valu
         }
         "knowledge_operation" => {
             let OperationId { operation_id } = parse(arguments)?;
-            blocking(state, QUERY_TIMEOUT, move |l, c| l.knowledge_operation(&operation_id, c)).await?
+            blocking(state, QUERY_TIMEOUT, move |l, c| {
+                l.knowledge_operation(&operation_id, c)
+            })
+            .await?
         }
         "knowledge_save" => {
             let Save { request } = parse(arguments)?;
-            blocking(state, QUERY_TIMEOUT, move |l, c| l.knowledge_save(&request, c)).await?
+            blocking(state, QUERY_TIMEOUT, move |l, c| {
+                l.knowledge_save(&request, c)
+            })
+            .await?
         }
-        _ => return Err(Error::new("invalid_arguments", "Unknown tool; list the tools again")),
+        _ => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Unknown tool; list the tools again",
+            ));
+        }
     };
     Ok(json!({"api_version":1,"ok":true,"data":data}))
 }

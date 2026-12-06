@@ -108,7 +108,11 @@ fn outcome_label(outcome: &SyncOutcome) -> String {
     parts.push(format!(
         "received {} {}",
         outcome.pull.sources,
-        if outcome.pull.sources == 1 { "log" } else { "logs" }
+        if outcome.pull.sources == 1 {
+            "log"
+        } else {
+            "logs"
+        }
     ));
     parts.join(" · ")
 }
@@ -219,7 +223,10 @@ impl Desktop {
                     .hint_text("Token"),
             );
             let ready = !self.sync.token.trim().is_empty() && self.sync.sign_in.is_none();
-            if ui.add_enabled(ready, egui::Button::new("Sign in")).clicked() {
+            if ui
+                .add_enabled(ready, egui::Button::new("Sign in"))
+                .clicked()
+            {
                 let remote = remote.to_owned();
                 let token = self.sync.token.trim().to_owned();
                 self.sync.sign_in = Some(Job::start(60, move |_| {

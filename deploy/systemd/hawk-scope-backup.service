@@ -1,0 +1,29 @@
+[Unit]
+Description=Back up the Hawk Scope library to R2
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=hawk-scope
+Group=hawk-scope
+EnvironmentFile=/etc/hawk-scope/serve.env
+EnvironmentFile=/etc/hawk-scope/backup.env
+ExecStart=/opt/hawk-scope/current/deploy/backup.sh
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=4G
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/hawk-scope

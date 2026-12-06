@@ -7,6 +7,21 @@ belong in tests, not here.
 
 ## Sharing and agent access
 
+- **2026-12-03: The server runs at home and checks the suite session itself.** It runs
+  in a Proxmox LXC as a systemd service from a release archive, not in the suite's
+  Docker stack: the suite's 2 GB Linode can't hold 2 GB queries. Caddy on the Linode
+  reaches it over a tailnet of its own, whose access rules allow only the Linode to
+  port 8750. Because Caddy is on another machine, the server doesn't trust identity
+  headers; it verifies the gateway's RS-signed `AUTHP_ACCESS_TOKEN` cookie (issuer,
+  `hawk-suite` audience, workspace, `suite/member` role) with the suite's public key.
+  Replaces: `serve --sign-in-header`.
+- **2026-12-03: Backups store each original once.** Nightly snapshots hold the
+  catalog tables; log files go to a shared `originals/` area because they are
+  content-addressed and never change. Why: a full copy of a season of logs every
+  night would take hours over a home uplink. An R2 lifecycle rule expires snapshots
+  after 30 days; originals stay. rclone doesn't encrypt them, which keeps setup to one
+  R2 key and lets the lifecycle rule match the `snapshots/` prefix.
+
 - **2026-11-23: A copy belongs to one server; no named remotes.** `sync join` stores
   the server address with the copy, and push and pull always use it. Tokens sit in
   the OS keychain keyed by that address. Why: a copy holds one shared library's IDs

@@ -352,10 +352,7 @@ fn stale_edits_become_conflicts_and_the_copy_takes_the_shared_version() {
     copy.dismiss_problem(&problems[0].operation_id, &fixture::control())
         .unwrap();
     assert!(copy.sync_problems(&fixture::control()).unwrap().is_empty());
-    assert_eq!(
-        copy.sync_status(&fixture::control()).unwrap().conflicts,
-        0
-    );
+    assert_eq!(copy.sync_status(&fixture::control()).unwrap().conflicts, 0);
     assert_eq!(
         copy.dismiss_problem(&problems[0].operation_id, &fixture::control())
             .unwrap_err()

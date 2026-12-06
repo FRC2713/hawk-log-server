@@ -23,6 +23,8 @@
 !.env.example
 *.key
 *.pem
+# Test-only keys that sign fake suite sessions; they protect nothing.
+!tests/fixtures/suite/*.pem
 
 /runtime/
 /hawk-library/

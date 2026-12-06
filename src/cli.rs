@@ -15,7 +15,7 @@ use std::{
 )]
 struct Args {
     /// Directory containing the persistent telemetry library.
-    #[arg(long, default_values_os = default_library().map(PathBuf::into_os_string), global = true)]
+    #[arg(long, env = "HAWK_SCOPE_LIBRARY", default_values_os = default_library().map(PathBuf::into_os_string), global = true)]
     library: Option<PathBuf>,
     #[arg(long, global = true)]
     json: bool,
@@ -98,20 +98,27 @@ enum Command {
     /// Share this library over HTTP for copies and agents.
     #[cfg(feature = "server")]
     Serve {
-        #[arg(long, default_value = "127.0.0.1:8750")]
+        #[arg(long, env = "HAWK_SCOPE_LISTEN", default_value = "127.0.0.1:8750")]
         listen: std::net::SocketAddr,
         /// Folder for uploads and downloads in progress. Defaults beside the library.
-        #[arg(long)]
+        #[arg(long, env = "HAWK_SCOPE_WORK_DIR")]
         work_dir: Option<PathBuf>,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, env = "HAWK_SCOPE_QUERY_SLOTS", default_value_t = 2)]
         query_slots: usize,
         /// Address people and MCP clients use, such as https://scope.example.org.
-        #[arg(long)]
+        #[arg(long, env = "HAWK_SCOPE_PUBLIC_URL")]
         public_url: Option<String>,
-        /// Header the proxy sets to the signed-in person, such as X-Token-User-Email.
-        /// Turns on OAuth sign-in for MCP clients and the token page.
-        #[arg(long, requires = "public_url")]
-        sign_in_header: Option<String>,
+        /// The Hawk suite gateway's issuer, such as https://apps.example.org/.
+        /// With the team and public key, turns on the token page and OAuth sign-in
+        /// for MCP clients.
+        #[arg(long, env = "HAWK_SCOPE_SUITE_ISSUER", requires_all = ["public_url", "suite_team", "suite_public_key"])]
+        suite_issuer: Option<String>,
+        /// Slack workspace ID people must belong to, such as T01234567.
+        #[arg(long, env = "HAWK_SCOPE_SUITE_TEAM", requires = "suite_issuer")]
+        suite_team: Option<String>,
+        /// File holding the suite gateway's RSA public key (PEM).
+        #[arg(long, env = "HAWK_SCOPE_SUITE_PUBLIC_KEY", requires = "suite_issuer")]
+        suite_public_key: Option<PathBuf>,
     },
     /// Save your token for a shared library in this computer's keychain.
     /// Reads the token from standard input so it stays out of shell history.
@@ -714,9 +721,30 @@ fn dispatch(
             work_dir,
             query_slots,
             public_url,
-            sign_in_header,
+            suite_issuer,
+            suite_team,
+            suite_public_key,
         } = command
         {
+            let suite = match (suite_issuer, suite_team, suite_public_key) {
+                (Some(issuer), Some(team_id), Some(key)) => {
+                    let public_key_pem = std::fs::read_to_string(&key).map_err(|error| {
+                        Error::new(
+                            "invalid_arguments",
+                            format!(
+                                "Couldn't read the suite public key at {}: {error}",
+                                key.display()
+                            ),
+                        )
+                    })?;
+                    Some(hawk_scope::server::SuiteSignIn {
+                        issuer,
+                        team_id,
+                        public_key_pem,
+                    })
+                }
+                _ => None,
+            };
             let work = work_dir.unwrap_or_else(|| {
                 let mut name = library_path.file_name().unwrap_or_default().to_os_string();
                 name.push("-server");
@@ -729,7 +757,7 @@ fn dispatch(
                     work,
                     query_slots,
                     public_url,
-                    sign_in_header,
+                    suite,
                 },
                 &control.cancelled,
             )?;

@@ -4,10 +4,14 @@
 //! `/mcp` need `Authorization: Bearer <token>`: a personal token from `hawk-scope
 //! token create` or the token page, or an OAuth access token. The server listens on
 //! loopback by default; put it behind a TLS proxy to share it. With a public address
-//! and a sign-in header, the proxy's sign-in (Caddy with caddy-security) guards the
-//! two browser pages, `/oauth/authorize` and `/tokens`; see [`oauth`].
+//! and the suite sign-in, the Hawk suite gateway's signed session guards the two
+//! browser pages, `/oauth/authorize` and `/tokens`; see [`oauth`] and [`suite`].
+//! `/health` needs nothing, for the proxy and monitoring.
 mod mcp;
 mod oauth;
+mod suite;
+
+pub use suite::SuiteSignIn;
 
 use crate::core::{
     Control, Error, Library, Result,
@@ -21,7 +25,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
-    http::{HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -60,9 +64,9 @@ pub struct ServerOptions {
     /// The address people and MCP clients use, such as `https://scope.example.org`.
     /// OAuth sign-in needs it.
     pub public_url: Option<String>,
-    /// The header the proxy sets to the signed-in person, such as
-    /// `X-Token-User-Email`. Without it, OAuth sign-in and the token page are off.
-    pub sign_in_header: Option<String>,
+    /// How to check the suite gateway's session. Without it, OAuth sign-in and the
+    /// token page are off.
+    pub suite: Option<SuiteSignIn>,
 }
 
 impl ServerOptions {
@@ -74,7 +78,7 @@ impl ServerOptions {
             work,
             query_slots: 2,
             public_url: None,
-            sign_in_header: None,
+            suite: None,
         }
     }
 }
@@ -86,7 +90,7 @@ struct AppState {
     /// Verified tokens by secret hash.
     tokens: Mutex<HashMap<String, (Instant, Bearer)>>,
     public_url: Option<String>,
-    sign_in_header: Option<HeaderName>,
+    suite: Option<suite::Verifier>,
     oauth: oauth::Pending,
 }
 
@@ -144,18 +148,12 @@ pub fn start(options: ServerOptions) -> Result<RunningServer> {
             }
         })
         .transpose()?;
-    let sign_in_header = options
-        .sign_in_header
-        .map(|name| {
-            HeaderName::try_from(name.as_str()).map_err(|_| {
-                Error::new(
-                    "invalid_arguments",
-                    "Give the sign-in header name, such as X-Token-User-Email",
-                )
-            })
-        })
+    let suite = options
+        .suite
+        .as_ref()
+        .map(suite::Verifier::new)
         .transpose()?;
-    if sign_in_header.is_some() && public_url.is_none() {
+    if suite.is_some() && public_url.is_none() {
         return Err(Error::new(
             "invalid_arguments",
             "Sign-in needs the public address too; add --public-url",
@@ -175,7 +173,7 @@ pub fn start(options: ServerOptions) -> Result<RunningServer> {
         queries: Semaphore::new(options.query_slots),
         tokens: Mutex::new(HashMap::new()),
         public_url,
-        sign_in_header,
+        suite,
         oauth: oauth::Pending::default(),
     });
     let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -232,9 +230,20 @@ fn router(state: Arc<AppState>) -> Router {
         )
         .route("/v1/changes", get(changes))
         .route("/v1/changes/{id}/{*path}", get(change_file))
-        .route("/mcp", post(mcp::handle).get(mcp::no_stream).delete(mcp::no_stream))
+        .route(
+            "/mcp",
+            post(mcp::handle).get(mcp::no_stream).delete(mcp::no_stream),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), authorize));
-    bearer.merge(oauth::routes()).with_state(state)
+    bearer
+        .merge(oauth::routes())
+        .route("/health", get(health))
+        .with_state(state)
+}
+
+/// Answers once the server is listening with its library open.
+async fn health() -> Response {
+    Json(json!({"status":"ok"})).into_response()
 }
 
 fn status_for(code: &str) -> StatusCode {
@@ -316,9 +325,8 @@ async fn access<T: Send + 'static>(
 fn unauthorized(state: &AppState, message: &str) -> Response {
     let mut response = envelope(Err(Error::new("unauthorized", message)));
     if let Some(public) = &state.public_url {
-        let challenge = format!(
-            "Bearer resource_metadata=\"{public}/.well-known/oauth-protected-resource\""
-        );
+        let challenge =
+            format!("Bearer resource_metadata=\"{public}/.well-known/oauth-protected-resource\"");
         if let Ok(value) = HeaderValue::from_str(&challenge) {
             response
                 .headers_mut()
@@ -328,7 +336,11 @@ fn unauthorized(state: &AppState, message: &str) -> Response {
     response
 }
 
-async fn authorize(State(state): State<Arc<AppState>>, mut request: Request, next: Next) -> Response {
+async fn authorize(
+    State(state): State<Arc<AppState>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let secret = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -590,7 +602,12 @@ async fn history_search(
     State(state): State<Arc<AppState>>,
     Query(q): Query<HistoryQuery>,
 ) -> Response {
-    envelope(blocking(&state, QUERY_TIMEOUT, move |l, c| l.history_search(&q.into(), c)).await)
+    envelope(
+        blocking(&state, QUERY_TIMEOUT, move |l, c| {
+            l.history_search(&q.into(), c)
+        })
+        .await,
+    )
 }
 
 async fn history_get(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {

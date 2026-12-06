@@ -362,7 +362,10 @@ mod tests {
     fn addresses_need_https_except_on_this_computer() {
         for (given, expected) in [
             ("https://scope.example.org/", "https://scope.example.org"),
-            ("https://scope.example.org:8443", "https://scope.example.org:8443"),
+            (
+                "https://scope.example.org:8443",
+                "https://scope.example.org:8443",
+            ),
             ("http://127.0.0.1:8750", "http://127.0.0.1:8750"),
             ("http://localhost:8750", "http://localhost:8750"),
             ("http://[::1]:8750", "http://[::1]:8750"),
@@ -378,7 +381,11 @@ mod tests {
             "scope.example.org",
             "https://",
         ] {
-            assert_eq!(address(refused).unwrap_err().code, "invalid_arguments", "{refused}");
+            assert_eq!(
+                address(refused).unwrap_err().code,
+                "invalid_arguments",
+                "{refused}"
+            );
         }
     }
 }

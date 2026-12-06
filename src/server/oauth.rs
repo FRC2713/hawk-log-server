@@ -1,15 +1,17 @@
 //! OAuth 2.1 for MCP clients such as claude.ai, and the personal token page.
 //!
-//! The proxy (Caddy with caddy-security) signs people in with Slack and must guard
-//! exactly two paths, `/oauth/authorize` and `/tokens`, setting the sign-in header
-//! to the person. Hawk Scope trusts that header only on those two pages; every
-//! other route here is public by design (discovery metadata, client registration,
-//! the token endpoint), and `/mcp` and `/v1` check bearer tokens.
+//! The Hawk suite gateway (Caddy with caddy-security) signs people in with Slack.
+//! It should guard exactly two paths, `/oauth/authorize` and `/tokens`, so people
+//! without a session are sent to sign in; Hawk Scope then checks the signed
+//! session itself on those two pages ([`super::suite`]). Every other route here is
+//! public by design (discovery metadata, client registration, the token endpoint),
+//! and `/mcp` and `/v1` check bearer tokens.
 //!
 //! Flow: the client reads the protected-resource and authorization-server
 //! metadata, registers itself (RFC 7591), sends the person to `/oauth/authorize`
 //! with a PKCE S256 challenge, and exchanges the code at `/oauth/token` for an
 //! hour-long access token and a rotating refresh token.
+use super::suite::Person;
 use super::*;
 use axum::{
     Form,
@@ -64,30 +66,28 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
         .route("/oauth/register", post(register))
         .route("/oauth/token", post(token))
-        .route("/oauth/authorize", get(authorize_page).post(authorize_decision))
+        .route(
+            "/oauth/authorize",
+            get(authorize_page).post(authorize_decision),
+        )
         .route("/tokens", get(tokens_page).post(tokens_action))
 }
 
 /// The public address, when sign-in is set up.
 fn sign_in(state: &AppState) -> Option<&str> {
-    state
-        .sign_in_header
-        .as_ref()
-        .and(state.public_url.as_deref())
+    state.suite.as_ref().and(state.public_url.as_deref())
 }
 
 fn not_set_up() -> Response {
     envelope(Err(Error::new(
         "not_found",
-        "Sign-in isn't set up on this server. Start it with --public-url and --sign-in-header",
+        "Sign-in isn't set up on this server. Start it with --public-url and the --suite-issuer, --suite-team and --suite-public-key options",
     )))
 }
 
-/// The signed-in person, from the header the proxy sets.
-fn subject(state: &AppState, headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(state.sign_in_header.as_ref()?)?.to_str().ok()?.trim();
-    (!value.is_empty() && value.len() <= 320 && !value.chars().any(char::is_control))
-        .then(|| value.to_owned())
+/// The signed-in team member, from the suite gateway's signed session.
+fn person(state: &AppState, headers: &HeaderMap) -> Option<Person> {
+    state.suite.as_ref()?.person(headers)
 }
 
 fn oauth_error(status: StatusCode, code: &str, description: &str) -> Response {
@@ -163,7 +163,11 @@ async fn register(
         .client_name
         .unwrap_or_else(|| "An MCP client".into());
     let uris = registration.redirect_uris;
-    match access(&state, move |l| l.register_client(&name, uris, confidential)).await {
+    match access(&state, move |l| {
+        l.register_client(&name, uris, confidential)
+    })
+    .await
+    {
         Ok((client, secret)) => {
             let mut body = json!({
                 "client_id": client.id,
@@ -177,7 +181,12 @@ async fn register(
                 body["client_secret"] = json!(secret);
                 body["client_secret_expires_at"] = json!(0);
             }
-            (StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+            (
+                StatusCode::CREATED,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(body),
+            )
+                .into_response()
         }
         Err(error) if error.code == "invalid_redirect_uri" => oauth_error(
             StatusCode::BAD_REQUEST,
@@ -196,7 +205,11 @@ async fn register(
 fn with_query(uri: &str, pairs: &[(&str, &str)]) -> String {
     let mut out = uri.to_owned();
     for (i, (key, value)) in pairs.iter().enumerate() {
-        out.push(if i == 0 && !uri.contains('?') { '?' } else { '&' });
+        out.push(if i == 0 && !uri.contains('?') {
+            '?'
+        } else {
+            '&'
+        });
         out.push_str(key);
         out.push('=');
         out.push_str(&percent(value));
@@ -275,10 +288,10 @@ async fn authorize_page(
     let Some(public) = sign_in(&state).map(str::to_owned) else {
         return not_set_up();
     };
-    let Some(subject) = subject(&state, &headers) else {
+    let Some(person) = person(&state, &headers) else {
         return problem(
             StatusCode::UNAUTHORIZED,
-            "The team sign-in didn't say who you are. Ask whoever runs the server to check the proxy setup.",
+            "You aren't signed in to the team, or your sign-in has expired. Sign in from the team portal, then open this page again.",
         );
     };
     let param = |key: &str| params.get(key).map(String::as_str);
@@ -313,7 +326,10 @@ async fn authorize_page(
         Redirect::to(&with_query(&redirect_uri, &pairs)).into_response()
     };
     if param("response_type") != Some("code") {
-        return refuse("unsupported_response_type", "Only response_type=code is supported");
+        return refuse(
+            "unsupported_response_type",
+            "Only response_type=code is supported",
+        );
     }
     let challenge = match (param("code_challenge"), param("code_challenge_method")) {
         (Some(challenge), Some("S256")) if (43..=128).contains(&challenge.len()) => challenge,
@@ -342,7 +358,7 @@ async fn authorize_page(
                 redirect_uri,
                 challenge: challenge.to_owned(),
                 state: state_param,
-                subject: subject.clone(),
+                subject: person.id.clone(),
                 created: Instant::now(),
             },
         );
@@ -356,7 +372,7 @@ async fn authorize_page(
 <div class="row"><form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{consent}"><button class="primary" name="decision" value="allow">Allow</button></form>
 <form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{consent}"><button name="decision" value="cancel">Cancel</button></form></div>"#,
             client = escape(&client.name),
-            subject = escape(&subject),
+            subject = escape(&person.name),
             host = escape(&return_host),
             consent = consent_id,
         ),
@@ -390,7 +406,7 @@ async fn authorize_decision(
             "This sign-in page has expired. Go back to the app and connect again.",
         );
     };
-    if subject(&state, &headers).as_deref() != Some(consent.subject.as_str()) {
+    if person(&state, &headers).map(|p| p.id).as_deref() != Some(consent.subject.as_str()) {
         return problem(
             StatusCode::FORBIDDEN,
             "You're signed in as someone else now. Go back to the app and connect again.",
@@ -483,7 +499,11 @@ async fn token(
             );
         }
         Err(error) => {
-            return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", &error.message);
+            return oauth_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                &error.message,
+            );
         }
     }
     let field = |key: &str| form.get(key).map(String::as_str).unwrap_or_default();
@@ -498,7 +518,9 @@ async fn token(
                 .filter(|c| c.created.elapsed() < CODE_TTL);
             let valid = code.filter(|c| {
                 c.client_id == client_id
-                    && form.get("redirect_uri").is_none_or(|r| *r == c.redirect_uri)
+                    && form
+                        .get("redirect_uri")
+                        .is_none_or(|r| *r == c.redirect_uri)
                     && pkce_matches(field("code_verifier"), &c.challenge)
             });
             let Some(code) = valid else {
@@ -509,7 +531,10 @@ async fn token(
                 );
             };
             let client = client_id.clone();
-            access(&state, move |l| l.issue_grant(&client, &code.subject).map(Some)).await
+            access(&state, move |l| {
+                l.issue_grant(&client, &code.subject).map(Some)
+            })
+            .await
         }
         "refresh_token" => {
             let refresh = field("refresh_token").to_owned();
@@ -540,7 +565,11 @@ async fn token(
             "invalid_grant",
             "This refresh token is no longer valid. Sign in again",
         ),
-        Err(error) => oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", &error.message),
+        Err(error) => oauth_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            &error.message,
+        ),
     }
 }
 
@@ -552,13 +581,13 @@ fn form_key(state: &AppState, subject: &str) -> String {
     key
 }
 
-async fn tokens_listing(state: &Arc<AppState>, subject: &str, notice: &str) -> Response {
-    let owner = subject.to_owned();
+async fn tokens_listing(state: &Arc<AppState>, person: &Person, notice: &str) -> Response {
+    let owner = person.id.clone();
     let tokens = match access(state, move |l| l.tokens(Some(&owner))).await {
         Ok(tokens) => tokens,
         Err(error) => return problem(StatusCode::INTERNAL_SERVER_ERROR, &error.message),
     };
-    let key = form_key(state, subject);
+    let key = form_key(state, &person.id);
     let rows: String = tokens
         .iter()
         .filter(|t| t.revoked_ms.is_none())
@@ -582,7 +611,7 @@ async fn tokens_listing(state: &Arc<AppState>, subject: &str, notice: &str) -> R
             r#"{notice}<p class="muted">Signed in as {subject}. Tokens let the Claude plugin, scripts and synced copies use the team library.</p>
 <form method="post" action="/tokens"><div class="row"><input type="hidden" name="form" value="{key}"><input name="name" placeholder="Token name, such as Laptop" maxlength="100" required><button class="primary" name="action" value="create">Create token</button></div></form>
 {list}"#,
-            subject = escape(subject),
+            subject = escape(&person.name),
         ),
     )
 }
@@ -591,13 +620,13 @@ async fn tokens_page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     if sign_in(&state).is_none() {
         return not_set_up();
     }
-    let Some(subject) = subject(&state, &headers) else {
+    let Some(person) = person(&state, &headers) else {
         return problem(
             StatusCode::UNAUTHORIZED,
-            "The team sign-in didn't say who you are. Ask whoever runs the server to check the proxy setup.",
+            "You aren't signed in to the team, or your sign-in has expired. Sign in from the team portal, then open this page again.",
         );
     };
-    tokens_listing(&state, &subject, "").await
+    tokens_listing(&state, &person, "").await
 }
 
 #[derive(Deserialize)]
@@ -616,10 +645,10 @@ async fn tokens_action(
     let Some(public) = sign_in(&state).map(str::to_owned) else {
         return not_set_up();
     };
-    let Some(subject) = subject(&state, &headers) else {
+    let Some(person) = person(&state, &headers) else {
         return problem(
             StatusCode::UNAUTHORIZED,
-            "The team sign-in didn't say who you are. Ask whoever runs the server to check the proxy setup.",
+            "You aren't signed in to the team, or your sign-in has expired. Sign in from the team portal, then open this page again.",
         );
     };
     let valid_form = state
@@ -628,14 +657,14 @@ async fn tokens_action(
         .lock()
         .expect("form lock")
         .get(&request.form)
-        .is_some_and(|(owner, created)| *owner == subject && created.elapsed() < FORM_TTL);
+        .is_some_and(|(owner, created)| *owner == person.id && created.elapsed() < FORM_TTL);
     if !valid_form {
         return problem(
             StatusCode::FORBIDDEN,
             "This page has expired. Open the token page again.",
         );
     }
-    let owner = subject.clone();
+    let owner = person.id.clone();
     let notice = match request.action.as_str() {
         "create" => {
             let name = request.name.unwrap_or_default();
@@ -662,7 +691,7 @@ async fn tokens_action(
         }
         _ => "<p>Choose create or revoke.</p>".to_owned(),
     };
-    tokens_listing(&state, &subject, &notice).await
+    tokens_listing(&state, &person, &notice).await
 }
 
 #[cfg(test)]
@@ -687,9 +716,15 @@ mod tests {
     #[test]
     fn redirects_keep_existing_query_and_encode_values() {
         assert_eq!(
-            with_query("https://a.example/cb?x=1", &[("code", "a b"), ("state", "s&t")]),
+            with_query(
+                "https://a.example/cb?x=1",
+                &[("code", "a b"), ("state", "s&t")]
+            ),
             "https://a.example/cb?x=1&code=a%20b&state=s%26t"
         );
-        assert_eq!(with_query("https://a.example/cb", &[("code", "c")]), "https://a.example/cb?code=c");
+        assert_eq!(
+            with_query("https://a.example/cb", &[("code", "c")]),
+            "https://a.example/cb?code=c"
+        );
     }
 }

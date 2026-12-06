@@ -45,6 +45,8 @@ def main():
     parser.add_argument("--binary", type=Path, required=True, help="Built hawk-scope executable")
     parser.add_argument("--output", type=Path, required=True, help="New application directory")
     parser.add_argument("--crt-dir", type=Path, help="Windows x64 Microsoft.VC143.CRT directory")
+    parser.add_argument("--include-deploy", action="store_true",
+                        help="Add deploy/ (server install script, systemd units, backup scripts)")
     parser.add_argument('--build-evidence', type=Path, help='Build record identifying this executable (separate from packaging source)')
     args = parser.parse_args()
     target = PLATFORMS.get((platform.system(), platform.machine()))
@@ -86,6 +88,10 @@ def main():
         shutil.copy2(hoot_source / name, notices / name)
     shutil.copytree(ROOT / "skills" / "hawk-scope", output / "skills" / "hawk-scope",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    if args.include_deploy:
+        shutil.copytree(ROOT / "deploy", output / "deploy")
+        for script in (output / "deploy").glob("*.sh"):
+            script.chmod(0o755)
     if platform.system() == "Windows":
         (output / "verification").mkdir()
         for name in ["synthetic-two-double.hoot", "comparison-expected.json"]:

@@ -57,6 +57,8 @@ hawk-scope --library ./shared-library token create --name "Drive team laptop"
 hawk-scope --library ./shared-library serve --listen 127.0.0.1:8750
 ```
 
+For the team's server (a Proxmox container behind the Hawk suite's Caddy, with nightly backups to R2), follow [Running the Hawk Scope server](deploy/README.md). Tagging a version, such as `v0.2.0`, drafts a GitHub release with the Linux server archive and `SHA256SUMS`.
+
 On the laptop, substitute your team's server address and choose an empty directory for the copy. After running sign-in, paste the token and press Enter. Hawk Scope saves it in the OS keychain.
 
 ```powershell
@@ -71,7 +73,7 @@ Open the copy in the desktop app and choose **Sync** to send local changes, down
 
 - **Codex or Claude Code with a local library.** Install the bundled `hawk-scope` skill and point it at the executable and library. It can query telemetry and write offline HTML reports. [Skill setup](skills/hawk-scope/setup.md)
 - **Claude Code with a shared server.** Run `/plugin marketplace add willtoth/hawk-scope`, then `/plugin install hawk-scope@hawk-scope`. Set `HAWK_SCOPE_REMOTE` to the server URL and `HAWK_SCOPE_TOKEN` to a personal token.
-- **MCP clients.** Connect to `https://YOUR-SERVER/mcp`. For browser sign-in, the host must also set `serve --public-url` and `--sign-in-header`. Bind the server to loopback. Configure the proxy to strip that header from incoming requests and set it to the authenticated identity on `/oauth/authorize` and `/tokens`. [MCP query guide](skills/hawk-scope/mcp.md)
+- **MCP clients.** Connect to `https://YOUR-SERVER/mcp`. For browser sign-in, the host also sets `serve --public-url` and the Hawk suite sign-in (`--suite-issuer`, `--suite-team`, `--suite-public-key`). The server checks the suite's signed session itself on `/oauth/authorize` and `/tokens`. [Server setup](deploy/README.md) [MCP query guide](skills/hawk-scope/mcp.md)
 
 ## Back up and restore
 

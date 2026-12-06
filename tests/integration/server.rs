@@ -8,10 +8,7 @@ use hawk_scope::{
 use serde_json::{Value, json};
 
 fn serve(dir: &std::path::Path, shared: &Library) -> (RunningServer, String) {
-    let token = shared
-        .create_token("Test analyst", None)
-        .unwrap()
-        .secret;
+    let token = shared.create_token("Test analyst", None).unwrap().secret;
     let server = hawk_scope::server::start(ServerOptions {
         query_slots: 1,
         ..ServerOptions::new(
@@ -175,14 +172,19 @@ impl Web {
     fn get(&self, path: &str, person: Option<&str>) -> (u16, Option<String>, String) {
         let mut request = self.agent.get(format!("{}{path}", self.base));
         if let Some(person) = person {
-            request = request.header("X-Signed-In", person);
+            request = request.header("Cookie", &suite_cookie(person));
         }
         Self::read(request.call().unwrap())
     }
-    fn form(&self, path: &str, person: Option<&str>, form: &[(&str, &str)]) -> (u16, Option<String>, String) {
+    fn form(
+        &self,
+        path: &str,
+        person: Option<&str>,
+        form: &[(&str, &str)],
+    ) -> (u16, Option<String>, String) {
         let mut request = self.agent.post(format!("{}{path}", self.base));
         if let Some(person) = person {
-            request = request.header("X-Signed-In", person);
+            request = request.header("Cookie", &suite_cookie(person));
         }
         Self::read(request.send_form(form.iter().copied()).unwrap())
     }
@@ -194,10 +196,13 @@ impl Web {
         Self::read(request.send_json(body).unwrap())
     }
     fn read(mut response: ureq::http::Response<ureq::Body>) -> (u16, Option<String>, String) {
-        let header = [ureq::http::header::LOCATION, ureq::http::header::WWW_AUTHENTICATE]
-            .iter()
-            .find_map(|h| response.headers().get(h))
-            .map(|v| v.to_str().unwrap().to_owned());
+        let header = [
+            ureq::http::header::LOCATION,
+            ureq::http::header::WWW_AUTHENTICATE,
+        ]
+        .iter()
+        .find_map(|h| response.headers().get(h))
+        .map(|v| v.to_str().unwrap().to_owned());
         let body = response.body_mut().read_to_string().unwrap();
         (response.status().as_u16(), header, body)
     }
@@ -212,10 +217,55 @@ impl Web {
     }
 }
 
+const SUITE_ISSUER: &str = "https://apps.suite.test/";
+const SUITE_TEAM: &str = "TTEST";
+
+fn suite_sign_in() -> hawk_scope::server::SuiteSignIn {
+    hawk_scope::server::SuiteSignIn {
+        issuer: SUITE_ISSUER.into(),
+        team_id: SUITE_TEAM.into(),
+        public_key_pem: include_str!("../fixtures/suite/public-key.pem").into(),
+    }
+}
+
+/// A suite gateway session cookie for Slack user `user`, signed like caddy-security.
+fn suite_cookie(user: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let claims = json!({
+        "sub": format!("slack:{SUITE_TEAM}:{user}"),
+        "slack_team_id": SUITE_TEAM,
+        "slack_user_id": user,
+        "iss": SUITE_ISSUER,
+        "aud": "hawk-suite",
+        "roles": ["authp/user", "suite/member"],
+        "name": format!("{user} Name"),
+        "iat": now,
+        "nbf": now - 60,
+        "exp": now + 3600,
+    });
+    let key = jsonwebtoken::EncodingKey::from_rsa_pem(include_bytes!(
+        "../fixtures/suite/signing-key.pem"
+    ))
+    .unwrap();
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS512),
+        &claims,
+        &key,
+    )
+    .unwrap();
+    format!("theme=dark; AUTHP_ACCESS_TOKEN={token}")
+}
+
 /// The value of the hidden input `name` in a rendered page.
 fn hidden(page: &str, name: &str) -> String {
     let marker = format!("name=\"{name}\" value=\"");
-    let start = page.find(&marker).unwrap_or_else(|| panic!("{name} in {page}")) + marker.len();
+    let start = page
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{name} in {page}"))
+        + marker.len();
     page[start..].split('"').next().unwrap().to_owned()
 }
 
@@ -239,7 +289,7 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
         .unwrap();
     let server = hawk_scope::server::start(ServerOptions {
         public_url: Some("https://scope.test/".into()),
-        sign_in_header: Some("X-Signed-In".into()),
+        suite: Some(suite_sign_in()),
         ..ServerOptions::new(
             shared.root.clone(),
             "127.0.0.1:0".parse().unwrap(),
@@ -248,21 +298,35 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
     })
     .unwrap();
     let web = Web::new(format!("http://{}", server.address));
+    let (status, _, health) = web.get("/health", None);
+    assert_eq!((status, health.as_str()), (200, r#"{"status":"ok"}"#));
 
     // Discovery: an unauthenticated MCP request points at the metadata.
-    let (status, challenge, _) = web.json("/mcp", None, json!({"jsonrpc":"2.0","id":1,"method":"initialize"}));
+    let (status, challenge, _) = web.json(
+        "/mcp",
+        None,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+    );
     assert_eq!(status, 401);
     assert_eq!(
         challenge.as_deref(),
-        Some("Bearer resource_metadata=\"https://scope.test/.well-known/oauth-protected-resource\"")
+        Some(
+            "Bearer resource_metadata=\"https://scope.test/.well-known/oauth-protected-resource\""
+        )
     );
     let (_, _, resource) = web.get("/.well-known/oauth-protected-resource", None);
     let resource: Value = serde_json::from_str(&resource).unwrap();
     assert_eq!(resource["resource"], json!("https://scope.test/mcp"));
     let (_, _, metadata) = web.get("/.well-known/oauth-authorization-server", None);
     let metadata: Value = serde_json::from_str(&metadata).unwrap();
-    assert_eq!(metadata["token_endpoint"], json!("https://scope.test/oauth/token"));
-    assert_eq!(metadata["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(
+        metadata["token_endpoint"],
+        json!("https://scope.test/oauth/token")
+    );
+    assert_eq!(
+        metadata["code_challenge_methods_supported"],
+        json!(["S256"])
+    );
 
     // Registration accepts https or this computer only.
     let (status, _, _) = web.json(
@@ -290,26 +354,51 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
         "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=https%3A%2F%2Fclient.test%2Fcb&code_challenge={challenge}&code_challenge_method=S256&state=xyz&resource=https%3A%2F%2Fscope.test%2Fmcp"
     );
     let (status, _, _) = web.get(&authorize, None);
-    assert_eq!(status, 401, "no sign-in header, no consent page");
-    let (status, _, page) = web.get(&authorize, Some("ada@example.org"));
+    assert_eq!(status, 401, "no suite session, no consent page");
+    let forged = web
+        .agent
+        .get(format!("{}{authorize}", web.base))
+        .header("X-Token-Subject", "slack:TTEST:UADA")
+        .header("X-Hawk-Slack-User", "UADA")
+        .call()
+        .unwrap();
+    assert_eq!(
+        forged.status().as_u16(),
+        401,
+        "identity headers alone are not trusted"
+    );
+    let (status, _, page) = web.get(&authorize, Some("UADA"));
     assert_eq!(status, 200);
-    assert!(page.contains("Test &lt;client&gt;"), "names are escaped: {page}");
+    assert!(
+        page.contains("Test &lt;client&gt;"),
+        "names are escaped: {page}"
+    );
+    assert!(
+        page.contains("as UADA Name"),
+        "shows the person's name: {page}"
+    );
     let consent = hidden(&page, "consent");
     let (status, _, _) = web.form(
         "/oauth/authorize",
-        Some("eve@example.org"),
+        Some("UEVE"),
         &[("consent", &consent), ("decision", "allow")],
     );
     assert_eq!(status, 403, "another person can't use this consent");
-    let (_, _, page) = web.get(&authorize, Some("ada@example.org"));
+    let (_, _, page) = web.get(&authorize, Some("UADA"));
     let (status, location, _) = web.form(
         "/oauth/authorize",
-        Some("ada@example.org"),
-        &[("consent", &hidden(&page, "consent")), ("decision", "allow")],
+        Some("UADA"),
+        &[
+            ("consent", &hidden(&page, "consent")),
+            ("decision", "allow"),
+        ],
     );
     assert_eq!(status, 303);
     let location = location.unwrap();
-    assert!(location.starts_with("https://client.test/cb?code="), "{location}");
+    assert!(
+        location.starts_with("https://client.test/cb?code="),
+        "{location}"
+    );
     assert_eq!(query_value(&location, "state").as_deref(), Some("xyz"));
     let code = query_value(&location, "code").unwrap();
 
@@ -338,7 +427,11 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
     assert!(refused.contains("invalid_grant"));
 
     // The MCP route answers with the access token.
-    let init = web.mcp(&access, "initialize", json!({"protocolVersion":"2025-06-18"}));
+    let init = web.mcp(
+        &access,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18"}),
+    );
     assert_eq!(init["protocolVersion"], json!("2025-06-18"));
     assert!(init["instructions"].as_str().unwrap().contains("discover"));
     let listed = web.mcp(&access, "tools/list", json!({}));
@@ -351,25 +444,52 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
     for expected in ["discover", "query", "knowledge_save", "read_guide"] {
         assert!(names.contains(&expected), "{names:?}");
     }
-    let robots = web.mcp(&access, "tools/call", json!({"name":"list_robots","arguments":{}}));
+    let robots = web.mcp(
+        &access,
+        "tools/call",
+        json!({"name":"list_robots","arguments":{}}),
+    );
     assert_eq!(robots["isError"], json!(false));
-    assert!(robots["content"][0]["text"].as_str().unwrap().contains("Test"));
-    let guide = web.mcp(&access, "tools/call", json!({"name":"read_guide","arguments":{"topic":"query"}}));
-    assert!(guide["content"][0]["text"].as_str().unwrap().starts_with("# Results and explanation"));
+    assert!(
+        robots["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Test")
+    );
+    let guide = web.mcp(
+        &access,
+        "tools/call",
+        json!({"name":"read_guide","arguments":{"topic":"query"}}),
+    );
+    assert!(
+        guide["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("# Results and explanation")
+    );
     let refused = web.mcp(
         &access,
         "tools/call",
         json!({"name":"query","arguments":{"sql":"DELETE FROM catalog.robots"}}),
     );
     assert_eq!(refused["isError"], json!(true));
-    assert!(refused["content"][0]["text"].as_str().unwrap().contains("read_only_violation"));
+    assert!(
+        refused["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("read_only_violation")
+    );
 
     // Refresh tokens rotate; replaying a spent one revokes the whole grant.
     let refresh_with = |token: &str| {
         web.form(
             "/oauth/token",
             None,
-            &[("grant_type", "refresh_token"), ("refresh_token", token), ("client_id", &client_id)],
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+                ("client_id", &client_id),
+            ],
         )
     };
     let (status, _, renewed) = refresh_with(&refresh);
@@ -385,12 +505,16 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
     assert_eq!(status, 401);
 
     // The token page creates and revokes personal tokens for the signed-in person.
-    let (status, _, page) = web.get("/tokens", Some("ada@example.org"));
+    let (status, _, page) = web.get("/tokens", Some("UADA"));
     assert_eq!(status, 200);
     let (_, _, created) = web.form(
         "/tokens",
-        Some("ada@example.org"),
-        &[("form", &hidden(&page, "form")), ("action", "create"), ("name", "Laptop")],
+        Some("UADA"),
+        &[
+            ("form", &hidden(&page, "form")),
+            ("action", "create"),
+            ("name", "Laptop"),
+        ],
     );
     let secret = created
         .split("<code>")
@@ -411,17 +535,29 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
     assert_eq!(status_with(&secret), 200);
     let (status, _, _) = web.form(
         "/tokens",
-        Some("eve@example.org"),
-        &[("form", &hidden(&created, "form")), ("action", "revoke"), ("id", &hidden(&created, "id"))],
+        Some("UEVE"),
+        &[
+            ("form", &hidden(&created, "form")),
+            ("action", "revoke"),
+            ("id", &hidden(&created, "id")),
+        ],
     );
     assert_eq!(status, 403, "another person's form key is refused");
     let (_, _, revoked) = web.form(
         "/tokens",
-        Some("ada@example.org"),
-        &[("form", &hidden(&created, "form")), ("action", "revoke"), ("id", &hidden(&created, "id"))],
+        Some("UADA"),
+        &[
+            ("form", &hidden(&created, "form")),
+            ("action", "revoke"),
+            ("id", &hidden(&created, "id")),
+        ],
     );
     assert!(revoked.contains("Token revoked."), "{revoked}");
-    assert_eq!(status_with(&secret), 401, "revoked on the page: refused at once");
-    assert_eq!(shared.tokens(Some("ada@example.org")).unwrap().len(), 1);
+    assert_eq!(
+        status_with(&secret),
+        401,
+        "revoked on the page: refused at once"
+    );
+    assert_eq!(shared.tokens(Some("slack:TTEST:UADA")).unwrap().len(), 1);
     server.stop().unwrap();
 }

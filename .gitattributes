@@ -1,0 +1,3 @@
+# Scripts and units run on Linux; keep LF even in a Windows checkout.
+*.sh text eol=lf
+deploy/** text eol=lf

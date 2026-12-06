@@ -3512,7 +3512,7 @@ fn a_copy_shows_waiting_edits_problems_and_sign_in_beside_sync() {
 
     app.sync.visible = true;
     let context = egui::Context::default();
-    let mut window = |app: &mut Desktop| {
+    let window = |app: &mut Desktop| {
         frame(&context, vec![], |ui| app.sync_window(ui.ctx()));
         output_text(&frame(&context, vec![], |ui| app.sync_window(ui.ctx())))
     };

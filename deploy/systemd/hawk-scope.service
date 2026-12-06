@@ -1,0 +1,35 @@
+[Unit]
+Description=Hawk Scope shared library
+Documentation=file:///opt/hawk-scope/current/deploy/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=hawk-scope
+Group=hawk-scope
+EnvironmentFile=/etc/hawk-scope/serve.env
+ExecStart=/opt/hawk-scope/current/hawk-scope serve
+Restart=on-failure
+RestartSec=5
+# SIGTERM cancels running work through the same path as Ctrl+C.
+TimeoutStopSec=60
+# Two query slots at up to 2 GB each, plus imports and the server itself.
+MemoryMax=6G
+LimitNOFILE=65536
+UMask=0027
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/hawk-scope
+
+[Install]
+WantedBy=multi-user.target

@@ -135,7 +135,10 @@ pub(crate) fn rank(discovery: &Discovery, robot: &str, text: &str, limit: usize)
     }
     for binding in discovery.analytical.iter().filter(|a| a.robot_id == robot) {
         let column = columns.entry(binding.column.clone()).or_default();
-        column.logical_type = column.logical_type.take().or(Some(binding.logical_type.clone()));
+        column.logical_type = column
+            .logical_type
+            .take()
+            .or(Some(binding.logical_type.clone()));
         column.relations.insert(binding.relation.clone());
         for name in std::iter::once(&binding.column).chain(&binding.aliases) {
             column.names.extend(words(name));

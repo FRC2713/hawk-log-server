@@ -43,8 +43,11 @@ record the reasons in [decisions](decisions.md).
    5. **Desktop sync status.** Built: a Sync button for copies with waiting and
       to-review counts, progress with actual counts, sign-in, and conflicts and refused
       edits listed with Dismiss (also `sync problems` and `sync dismiss`).
-   6. **Deploy.** Server behind Caddy with the Slack sign-in, tokens, nightly backup to
-      R2 and a restore drill.
+   6. **Deploy.** Packaged: a tagged release drafts the Linux server archive, and
+      `deploy/` holds the install script, systemd units and a nightly R2 backup; the
+      server checks the suite's signed session. Still to do: the Proxmox container,
+      the tailnet, R2, the `scope.` site in hawk_suite, and the real claude.ai
+      connector test.
 
    Still open: who may create robots; whether replicas pull Parquet when re-importing
    is too slow (measure 10 GB first); and how Slack users map to roles.

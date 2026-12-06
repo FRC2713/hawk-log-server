@@ -40,7 +40,9 @@ fn recipes_give_the_documented_answers() {
             label: "Practice A".into(),
         },
     );
-    let names = lib.readable_names(Some(&robot), &fixture::control()).unwrap();
+    let names = lib
+        .readable_names(Some(&robot), &fixture::control())
+        .unwrap();
     let session = names.sessions[0].key.clone();
     let source = names.sources[0].key.clone();
     let signal = names
@@ -74,7 +76,10 @@ fn recipes_give_the_documented_answers() {
     assert_eq!(time[0][0].as_f64(), Some(10e-6));
     assert_eq!(time[0][1].as_f64(), Some(17e-6));
     let changes = run("changes", &[]);
-    let values: Vec<_> = changes.iter().map(|r| (r[0].clone(), r[2].clone())).collect();
+    let values: Vec<_> = changes
+        .iter()
+        .map(|r| (r[0].clone(), r[2].clone()))
+        .collect();
     assert_eq!(
         values,
         [
@@ -93,7 +98,12 @@ fn recipes_give_the_documented_answers() {
     assert_eq!(found.matches[0].column, signal);
     assert_eq!(found.matches[0].matched["x"], "exact");
     let missing = lib
-        .find_fields("00000000000000000000000000000000", "x", 5, &fixture::control())
+        .find_fields(
+            "00000000000000000000000000000000",
+            "x",
+            5,
+            &fixture::control(),
+        )
         .unwrap_err();
     assert_eq!(missing.code, "missing_entity");
 }
