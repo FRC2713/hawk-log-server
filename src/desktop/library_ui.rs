@@ -66,6 +66,7 @@ impl Desktop {
                     ui.label("Copy the path above to open the folder, or try again.");
                 }
                 copy_value(ui, "Catalog snapshot", &self.catalog.snapshot);
+                self.shared_library_section(ui);
             });
         self.library_details = visible;
     }

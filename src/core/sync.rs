@@ -439,6 +439,9 @@ pub struct SyncStatus {
     pub remote: Option<String>,
     /// The shared library snapshot of the last pull.
     pub cursor: Option<i64>,
+    /// Every edit this library has recorded, including ones replayed from copies.
+    /// Zero means it holds nothing a person put there.
+    pub edits: i64,
     pub pending: i64,
     pub conflicts: i64,
     pub rejected: i64,
@@ -451,10 +454,10 @@ impl Library {
         let state = role(&conn)?;
         let library_id: String =
             conn.query_row("SELECT id FROM catalog.library", [], |r| r.get(0))?;
-        let (pending, conflicts, rejected) = conn.query_row(
-            "SELECT count(*) FILTER (status='pending'),count(*) FILTER (status='conflict'),count(*) FILTER (status='rejected') FROM catalog.operations",
+        let (edits, pending, conflicts, rejected) = conn.query_row(
+            "SELECT count(*),count(*) FILTER (status='pending'),count(*) FILTER (status='conflict'),count(*) FILTER (status='rejected') FROM catalog.operations",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         conn.execute_batch("COMMIT")?;
         Ok(SyncStatus {
@@ -462,6 +465,7 @@ impl Library {
             copy: state.is_some(),
             remote: state.as_ref().map(|s| s.remote_url.clone()),
             cursor: state.and_then(|s| s.cursor),
+            edits,
             pending,
             conflicts,
             rejected,
@@ -502,6 +506,105 @@ impl Library {
         )?;
         conn.execute_batch("COMMIT")?;
         Ok(())
+    }
+
+    /// Make this library a copy of the shared library `remote_library` served at
+    /// `remote_url`. With `send`, its edits wait to be pushed, so the shared library
+    /// must be empty; without it, its edits and query history are deleted. Either way
+    /// the first pull replaces every shared table with the shared library's version.
+    /// Returns how many edits wait to be pushed.
+    pub fn link_replica(
+        &self,
+        remote_library: &str,
+        remote_url: &str,
+        send: bool,
+        c: &Control,
+    ) -> Result<i64> {
+        if remote_library.is_empty() {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Supply the shared library identity",
+            ));
+        }
+        let _life = self.lifecycle(c)?;
+        let _writer = self.writer(c)?;
+        let conn = self.connect(false, c)?;
+        if let Some(state) = role(&conn)? {
+            return Err(Error::new(
+                "invalid_destination",
+                format!("This library is already a copy of {}", state.remote_url),
+            ));
+        }
+        let replayed: i64 = conn.query_row(
+            "SELECT count(*) FROM catalog.operations WHERE status<>'local'",
+            [],
+            |r| r.get(0),
+        )?;
+        if replayed > 0 {
+            return Err(Error::new(
+                "invalid_destination",
+                "This library is shared with copies, so it can't become a copy itself",
+            ));
+        }
+        // Pulled telemetry goes straight to Parquet: SQLite inlining would normalize NaN payloads.
+        conn.execute_batch(
+            "CALL lake.set_option('data_inlining_row_limit', 0, schema => 'telemetry')",
+        )?;
+        conn.execute_batch("BEGIN")?;
+        let result = (|| -> Result<i64> {
+            if send {
+                conn.execute(
+                    "UPDATE catalog.operations SET status='pending' WHERE status='local'",
+                    [],
+                )?;
+                // A reviewed alignment names the library it was reviewed in.
+                let candidates: Vec<(String, String)> = conn
+                    .prepare("SELECT operation_id,request_json FROM catalog.operations WHERE kind='apply_alignment_candidate'")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<std::result::Result<_, _>>()?;
+                for (operation_id, request) in candidates {
+                    let invalid = |e: serde_json::Error| Error::new("invalid_catalog", e);
+                    let Operation::ApplyAlignmentCandidate { candidate_json } =
+                        serde_json::from_str(&request).map_err(invalid)?
+                    else {
+                        return Err(Error::new("invalid_catalog", "Unexpected edit kind"));
+                    };
+                    let mut candidate: serde_json::Value =
+                        serde_json::from_str(&candidate_json).map_err(invalid)?;
+                    candidate["library"] = remote_library.into();
+                    let operation = Operation::ApplyAlignmentCandidate {
+                        candidate_json: json(&candidate)?,
+                    };
+                    conn.execute(
+                        "UPDATE catalog.operations SET request_json=? WHERE operation_id=?",
+                        params![json(&operation)?, operation_id],
+                    )?;
+                }
+            } else {
+                conn.execute_batch(
+                    "DELETE FROM catalog.operations; DELETE FROM catalog.history; DELETE FROM catalog.history_operations;",
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO catalog.sync_state VALUES ('replica',?,?,NULL)",
+                [remote_library, remote_url],
+            )?;
+            Ok(conn.query_row(
+                "SELECT count(*) FROM catalog.operations WHERE status='pending'",
+                [],
+                |r| r.get(0),
+            )?)
+        })();
+        match result {
+            Ok(pending) => {
+                conn.execute_batch("COMMIT")?;
+                Ok(pending)
+            }
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 
     /// Replay an operation pushed by a replica. Replaying the same identity again
@@ -944,10 +1047,16 @@ impl Library {
             }
         }
         let _interrupt = InterruptGuard::start(&conn, c)?;
+        let first = state.cursor.is_none();
         conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<PullOutcome> {
             let tables = shared_tables(&conn)?;
-            let rewound_tables = rewind(&conn, &tables, c)?;
+            // A linked library's own rows are replaced by the shared library's.
+            let rewound_tables = if first {
+                clear_shared(&conn, &tables, c)?
+            } else {
+                rewind(&conn, &tables, c)?
+            };
             let mut changed_tables = 0;
             for change in &set.tables {
                 c.check()?;
@@ -1006,6 +1115,8 @@ impl Library {
                     ))?;
                 }
             }
+            // A copy takes the shared library's identity, which reviewed alignments name.
+            conn.execute("UPDATE catalog.library SET id=?", [&set.library_id])?;
             recovery::reconstruct(&conn, c)?;
             drop_unpublished_views(&conn)?;
             // Delete and insert: the next pull finds its base from this insert.
@@ -1031,6 +1142,9 @@ impl Library {
         match result {
             Ok(outcome) => {
                 conn.execute_batch("COMMIT")?;
+                if first {
+                    self.remove_unused_originals(&conn)?;
+                }
                 Ok(outcome)
             }
             Err(error) => {
@@ -1039,6 +1153,51 @@ impl Library {
             }
         }
     }
+
+    /// Delete retained originals no source refers to, such as a linked library's
+    /// deleted or refused imports. Run while holding the writer lock.
+    fn remove_unused_originals(&self, conn: &Connection) -> Result<()> {
+        let used: BTreeSet<String> = conn
+            .prepare("SELECT retained_path FROM catalog.sources")?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for entry in std::fs::read_dir(self.root.join("originals"))? {
+            let entry = entry?;
+            let relative = format!("originals/{}", entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_file() && !used.contains(&relative) {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Empty every shared table and drop all telemetry. Returns how many tables had rows.
+fn clear_shared(conn: &Connection, tables: &[(String, Vec<String>)], c: &Control) -> Result<usize> {
+    let mut cleared = 0;
+    for (table, _) in tables {
+        c.check()?;
+        let removed = conn.execute(
+            &format!("DELETE FROM catalog.{}", names::quote_identifier(table)),
+            [],
+        )?;
+        if removed > 0 {
+            cleared += 1;
+        }
+    }
+    let telemetry: Vec<String> = conn
+        .prepare("SELECT table_name FROM duckdb_tables() WHERE database_name='lake' AND schema_name='telemetry'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for table in telemetry {
+        conn.execute_batch(&format!(
+            "DROP TABLE telemetry.{}",
+            names::quote_identifier(&table)
+        ))?;
+    }
+    // No robots remain, so every published view goes; the pull publishes again.
+    drop_unpublished_views(conn)?;
+    Ok(cleared)
 }
 
 /// Return the shared tables to the state of the last pull. Returns how many tables changed.

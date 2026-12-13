@@ -19,6 +19,34 @@ pub(super) struct SyncPanel {
     sign_in_error: Option<Error>,
     dismiss: Option<Job<()>>,
     dismiss_error: Option<Error>,
+    pub(super) link: LinkForm,
+}
+
+/// Linking a standalone library to a shared library, from Library details.
+pub(super) struct LinkForm {
+    pub(super) address: String,
+    pub(super) token: String,
+    /// The confirmation is showing.
+    pub(super) confirming: bool,
+    pub(super) delete_local: bool,
+    /// The running sync job is a link.
+    running: bool,
+    pub(super) result: Option<Result<SyncOutcome>>,
+    /// Saves a pasted token; tests replace it to stay out of the keychain.
+    pub(super) save_token: fn(&str, &str) -> Result<()>,
+}
+impl Default for LinkForm {
+    fn default() -> Self {
+        Self {
+            address: String::new(),
+            token: String::new(),
+            confirming: false,
+            delete_local: false,
+            running: false,
+            result: None,
+            save_token: crate::remote::save_token,
+        }
+    }
 }
 
 impl SyncPanel {
@@ -43,7 +71,15 @@ impl SyncPanel {
         if let Some(result) = self.job.as_mut().and_then(Job::poll) {
             self.job = None;
             *self.phase.lock().unwrap() = None;
-            self.result = Some(result);
+            if std::mem::take(&mut self.link.running) {
+                if result.is_ok() {
+                    self.link.token.clear();
+                    self.link.confirming = false;
+                }
+                self.link.result = Some(result);
+            } else {
+                self.result = Some(result);
+            }
             reload = true;
         }
         if let Some(result) = self.sign_in.as_mut().and_then(Job::poll) {
@@ -72,6 +108,31 @@ impl SyncPanel {
             Remote::for_copy(&library, &control)?
                 .with_progress(move |step| *phase.lock().unwrap() = Some(step))
                 .sync(&library, &control)
+        }));
+    }
+    /// Check the address and token, save the token, then link and sync.
+    fn start_link(&mut self, library: &Library) {
+        self.result = None;
+        self.link.result = None;
+        self.link.running = true;
+        let library = library.clone();
+        let phase = self.phase.clone();
+        let address = self.link.address.trim().to_owned();
+        let token = self.link.token.trim().to_owned();
+        let send = !self.link.delete_local;
+        let save_token = self.link.save_token;
+        self.job = Some(Job::start(SYNC_SECONDS, move |control| {
+            let remote = if token.is_empty() {
+                Remote::signed_in(&address)?
+            } else {
+                let remote = Remote::new(&address, &token)?;
+                remote.status()?;
+                save_token(&address, &token)?;
+                remote
+            };
+            remote
+                .with_progress(move |step| *phase.lock().unwrap() = Some(step))
+                .link(&library, send, &control)
         }));
     }
     /// What the sync is doing now, with actual counts.
@@ -211,6 +272,127 @@ impl Desktop {
         self.sync.visible = visible;
         if start {
             self.sync.start(&self.library);
+        }
+    }
+
+    /// The "Shared library" section of Library details: where this copy syncs, or a
+    /// form to link this library to a shared library.
+    pub(super) fn shared_library_section(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.strong("Shared library");
+        let linking = self.sync.link.running && self.sync.job.is_some();
+        if let Some(summary) = &self.catalog.sync
+            && !linking
+        {
+            if let Some(remote) = &summary.status.remote {
+                ui.label(format!(
+                    "Copy of {remote}. Use Sync to send and receive changes."
+                ));
+            }
+            match &self.sync.link.result {
+                Some(Ok(outcome)) => {
+                    ui.label(format!("Linked. {}", outcome_label(outcome)));
+                }
+                Some(Err(error)) => {
+                    error_message(ui, "Linking didn't finish", error);
+                    ui.label("Use Sync to finish sending and receiving.");
+                }
+                None => {}
+            }
+            return;
+        }
+        let busy = self.sync.job.is_some();
+        let form = &mut self.sync.link;
+        ui.add_enabled_ui(!busy && !form.confirming, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut form.address)
+                    .hint_text("https://scope.example.org")
+                    .desired_width(320.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut form.token)
+                    .password(true)
+                    .hint_text("Token")
+                    .desired_width(320.0),
+            );
+        });
+        let importing = self.mutation.is_some();
+        if !form.confirming && !busy {
+            let ready = !form.address.trim().is_empty() && !importing && !self.closing;
+            if ui
+                .add_enabled(ready, egui::Button::new("Link library…"))
+                .clicked()
+            {
+                form.confirming = true;
+            }
+            if importing {
+                ui.weak("Link after the current import finishes.");
+            }
+        }
+        let mut start = false;
+        if form.confirming && !busy {
+            ui.label(format!(
+                "This library becomes a copy of {}. You can't undo this.",
+                form.address.trim()
+            ));
+            ui.radio_value(
+                &mut form.delete_local,
+                false,
+                "Send this library's logs and edits",
+            );
+            ui.indent("send", |ui| {
+                ui.weak("Only works while the shared library is empty.")
+            });
+            ui.radio_value(
+                &mut form.delete_local,
+                true,
+                "Delete this library's logs, edits and query history, then copy the shared library",
+            );
+            ui.horizontal(|ui| {
+                let label = if form.delete_local {
+                    "Delete and link"
+                } else {
+                    "Link"
+                };
+                if ui
+                    .add_enabled(!importing && !self.closing, egui::Button::new(label))
+                    .clicked()
+                {
+                    start = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    form.confirming = false;
+                }
+            });
+        }
+        if linking && let Some(job) = &self.sync.job {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if job.cancelling() {
+                    "Cancelling…".to_owned()
+                } else {
+                    self.sync.phase_label()
+                });
+                if ui
+                    .add_enabled(!job.cancelling(), egui::Button::new("Cancel"))
+                    .clicked()
+                {
+                    job.cancel();
+                }
+            });
+        }
+        match &self.sync.link.result {
+            Some(Err(error)) if matches!(error.code.as_str(), "signed_out" | "unauthorized") => {
+                ui.label(format!(
+                    "The shared library needs a token. Paste one from {}/tokens.",
+                    self.sync.link.address.trim().trim_end_matches('/')
+                ));
+            }
+            Some(Err(error)) => error_message(ui, "Couldn't link the library", error),
+            _ => {}
+        }
+        if start {
+            self.sync.start_link(&self.library);
         }
     }
 

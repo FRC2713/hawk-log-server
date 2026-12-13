@@ -3480,6 +3480,92 @@ fn readable_consumer_rendered_comparison_keeps_third_selected_session() {
     );
 }
 
+#[cfg(feature = "server")]
+#[test]
+fn library_details_links_this_library_to_a_shared_library_after_confirming() {
+    let (directory, mut app) = app();
+    let c = Control::default;
+    app.library
+        .create_robot("Test", 2026, Some(2713), &c())
+        .unwrap();
+    let shared = Library::open(directory.path().join("shared")).unwrap();
+    shared.initialize(&c()).unwrap();
+    let token = shared.create_token("Test analyst", None).unwrap().secret;
+    let server = crate::server::start(crate::server::ServerOptions::new(
+        shared.root.clone(),
+        "127.0.0.1:0".parse().unwrap(),
+        directory.path().join("server-work"),
+    ))
+    .unwrap();
+    let address = format!("http://{}", server.address);
+    app.catalog = Catalog::load(&app.library, &c()).unwrap();
+    app.sync.link.save_token = |_, _| Ok(());
+    app.library_details = true;
+    let context = egui::Context::default();
+    let window = |app: &mut Desktop| {
+        frame(&context, vec![], |ui| app.library_window(ui.ctx()));
+        frame(&context, vec![], |ui| app.library_window(ui.ctx()))
+    };
+    let text = output_text(&window(&mut app));
+    assert!(text.contains("Shared library"), "{text}");
+    assert!(text.contains("Link library…"));
+
+    app.sync.link.address = address.clone();
+    app.sync.link.token = token;
+    let output = window(&mut app);
+    click(
+        &context,
+        text_rect(&output, "Link library…").center(),
+        |ui| app.library_window(ui.ctx()),
+    );
+    let output = window(&mut app);
+    let text = output_text(&output);
+    for expected in [
+        format!("This library becomes a copy of {address}. You can't undo this."),
+        "Send this library's logs and edits".into(),
+        "Only works while the shared library is empty.".into(),
+        "Delete this library's logs, edits and query history, then copy the shared library".into(),
+    ] {
+        assert!(text.contains(&expected), "{expected} missing from {text}");
+    }
+    click(
+        &context,
+        text_rect(
+            &output,
+            "Delete this library's logs, edits and query history, then copy the shared library",
+        )
+        .center(),
+        |ui| app.library_window(ui.ctx()),
+    );
+    assert!(output_text(&window(&mut app)).contains("Delete and link"));
+    let output = window(&mut app);
+    click(
+        &context,
+        text_rect(&output, "Send this library's logs and edits").center(),
+        |ui| app.library_window(ui.ctx()),
+    );
+    assert!(!app.sync.link.delete_local);
+    let output = window(&mut app);
+    click(&context, text_rect(&output, "Link").center(), |ui| {
+        app.library_window(ui.ctx())
+    });
+    poll_until(&mut app, |a| !a.sync.busy() && a.catalog_job.is_none());
+    let text = output_text(&window(&mut app));
+    assert!(
+        text.contains(&format!(
+            "Copy of {address}. Use Sync to send and receive changes."
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("Linked. Sent 1 edit · received 0 logs"),
+        "{text}"
+    );
+    assert!(rendered_text(|ui| app.toolbar(ui)).contains("Sync"));
+    assert_eq!(shared.sync_status(&c()).unwrap().edits, 1);
+    server.stop().unwrap();
+}
+
 #[test]
 fn a_copy_shows_waiting_edits_problems_and_sign_in_beside_sync() {
     use crate::core::sync::{OperationStatus, SyncProblem, SyncStatus};
@@ -3490,6 +3576,7 @@ fn a_copy_shows_waiting_edits_problems_and_sign_in_beside_sync() {
         copy: true,
         remote: Some("https://scope.test".into()),
         cursor: Some(7),
+        edits: 5,
         pending: 2,
         conflicts: 1,
         rejected: 0,

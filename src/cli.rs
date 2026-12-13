@@ -71,11 +71,16 @@ struct RemoteArgs {
 }
 #[derive(Subcommand)]
 enum SyncCommand {
-    /// Make --library, an empty folder, into a copy of the shared library.
-    /// Uses HAWK_SCOPE_TOKEN, or the token saved by sign-in.
+    /// Make --library into a copy of the shared library. An existing library's logs
+    /// and edits are sent, which needs an empty shared library, unless
+    /// --delete-local deletes them first. Uses HAWK_SCOPE_TOKEN, or the token saved
+    /// by sign-in.
     Join {
         #[command(flatten)]
         remote: RemoteArgs,
+        /// Delete this library's logs, edits and query history, then copy the shared library.
+        #[arg(long)]
+        delete_local: bool,
     },
     /// Send this copy's edits and imports to the shared library.
     Push,
@@ -788,8 +793,16 @@ fn dispatch(
                 use hawk_scope::remote::Remote;
                 let copy = || Remote::for_copy(&library, &control);
                 match command {
-                    SyncCommand::Join { remote } => {
-                        value(Remote::signed_in(&remote.remote)?.create_copy(&library, &control)?)
+                    SyncCommand::Join {
+                        remote,
+                        delete_local,
+                    } => {
+                        let remote = Remote::signed_in(&remote.remote)?;
+                        if library.root.join("catalog.sqlite").exists() {
+                            value(remote.link(&library, !delete_local, &control)?)
+                        } else {
+                            value(remote.create_copy(&library, &control)?)
+                        }
                     }
                     SyncCommand::Push => value(copy()?.push(&library, &control)?),
                     SyncCommand::Pull => value(copy()?.pull(&library, &control)?),

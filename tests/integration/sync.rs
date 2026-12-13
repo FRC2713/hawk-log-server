@@ -445,6 +445,117 @@ fn a_copy_refuses_to_pull_before_pushing_and_only_copies_pull() {
 }
 
 #[test]
+fn a_linked_library_sends_its_whole_history_to_an_empty_shared_library() {
+    use hawk_scope::core::alignment_candidates::{CandidateRequest, Proposal};
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Library::open(dir.path().join("shared")).unwrap();
+    shared.initialize(&fixture::control()).unwrap();
+    let local = Library::open(dir.path().join("local")).unwrap();
+    let robot = local
+        .create_robot("Test", 2026, Some(2713), &fixture::control())
+        .unwrap();
+    let reference_path = dir.path().join("reference.wpilog");
+    let target_path = dir.path().join("target.wpilog");
+    for (path, time) in [(&reference_path, 10), (&target_path, 110)] {
+        fixture::write(
+            path,
+            &[("speed", "int64")],
+            &[(1, time, 42i64.to_le_bytes().to_vec())],
+        );
+    }
+    let reference = fixture::import(
+        &local,
+        &reference_path,
+        &robot,
+        ImportDestination::CreateSession {
+            label: "Bench".into(),
+        },
+    );
+    let session = rows(&local, "SELECT id FROM catalog.sessions")[0][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let target = fixture::import(
+        &local,
+        &target_path,
+        &robot,
+        ImportDestination::AttachSession {
+            session_id: session.clone(),
+        },
+    );
+    let report = local
+        .preview_alignment_candidate(
+            &CandidateRequest {
+                session,
+                source: target.clone(),
+                field: fixture::declaration(&local, &target, "speed"),
+                reference_source: reference.clone(),
+                reference_field: fixture::declaration(&local, &reference, "speed"),
+                proposal: Proposal::ManualOffset { offset_us: -100 },
+            },
+            &fixture::control(),
+        )
+        .unwrap();
+    local
+        .apply_alignment_candidate(&report.html, &report.digest, &fixture::control())
+        .unwrap();
+    local
+        .knowledge_save(&note(&robot, "The battery sags"), &fixture::control())
+        .unwrap();
+    // A refused import leaves an original nothing refers to after the first pull.
+    std::fs::write(local.root.join("originals/stray.wpilog"), b"stray").unwrap();
+
+    let shared_id = shared.sync_status(&fixture::control()).unwrap().library_id;
+    let pending = local
+        .link_replica(&shared_id, "https://scope.test", true, &fixture::control())
+        .unwrap();
+    assert_eq!(pending, 5);
+    assert_eq!(
+        local
+            .link_replica(&shared_id, "https://scope.test", true, &fixture::control())
+            .unwrap_err()
+            .code,
+        "invalid_destination",
+        "a copy can't link again"
+    );
+    assert_eq!(
+        sync(&shared, &local, dir.path()),
+        vec![OperationStatus::Applied; 5]
+    );
+    assert_eq!(observable(&shared), observable(&local));
+    let status = local.sync_status(&fixture::control()).unwrap();
+    assert_eq!(status.library_id, shared_id);
+    assert_eq!(
+        (status.pending, status.conflicts, status.rejected),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        rows(
+            &shared,
+            &format!("SELECT offset_us FROM catalog.alignments WHERE source_id='{target}'")
+        ),
+        vec![vec![serde_json::json!("-100")]]
+    );
+    assert!(!local.root.join("originals/stray.wpilog").exists());
+    assert_eq!(
+        std::fs::read_dir(local.root.join("originals"))
+            .unwrap()
+            .count(),
+        2
+    );
+
+    // The linked copy keeps syncing like any other.
+    local
+        .knowledge_save(&note(&robot, "After linking"), &fixture::control())
+        .unwrap();
+    assert_eq!(
+        sync(&shared, &local, dir.path()),
+        vec![OperationStatus::Applied]
+    );
+    assert_eq!(observable(&shared), observable(&local));
+}
+
+#[test]
 fn an_alignment_reviewed_on_a_copy_is_derived_again_and_applied_on_the_shared_library() {
     use hawk_scope::core::alignment_candidates::{CandidateRequest, Proposal};
     let Setup {

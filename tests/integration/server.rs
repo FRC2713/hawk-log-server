@@ -155,6 +155,65 @@ fn copies_join_push_and_pull_over_http_and_agents_query_with_a_token() {
     server.stop().unwrap();
 }
 
+#[test]
+fn existing_libraries_link_by_sending_to_an_empty_shared_library_or_deleting_their_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Library::open(dir.path().join("shared")).unwrap();
+    shared.initialize(&fixture::control()).unwrap();
+    let (server, token) = serve(dir.path(), &shared);
+    let remote = Remote::new(&format!("http://{}", server.address), &token).unwrap();
+    let standalone = |name: &str, log: &str| {
+        let library = Library::open(dir.path().join(name)).unwrap();
+        let robot = library
+            .create_robot(name, 2026, Some(2713), &fixture::control())
+            .unwrap();
+        fixture::integers(&dir.path().join(log), &[(1, 5, 7)]);
+        library
+            .import(&dir.path().join(log), &robot, &fixture::control())
+            .unwrap();
+        library
+            .knowledge_save(&note(&robot, "The battery sags"), &fixture::control())
+            .unwrap();
+        library
+    };
+
+    // The first library sends everything to the empty shared library.
+    let first = standalone("First", "a.wpilog");
+    let outcome = remote.link(&first, true, &fixture::control()).unwrap();
+    assert_eq!((outcome.push.applied, outcome.push.rejected), (3, 0));
+    assert_eq!(observable(&shared), observable(&first));
+
+    // The shared library now has data: sending is refused and nothing changes.
+    let second = standalone("Second", "b.wpilog");
+    let before = observable(&second);
+    assert_eq!(
+        remote
+            .link(&second, true, &fixture::control())
+            .unwrap_err()
+            .code,
+        "shared_library_not_empty"
+    );
+    let status = second.sync_status(&fixture::control()).unwrap();
+    assert!(!status.copy);
+    assert_eq!(observable(&second), before);
+
+    // Deleting its own data instead makes it a plain copy of the shared library.
+    let outcome = remote.link(&second, false, &fixture::control()).unwrap();
+    assert_eq!(outcome.push.applied, 0);
+    assert_eq!(observable(&shared), observable(&second));
+    let status = second.sync_status(&fixture::control()).unwrap();
+    assert!(status.copy);
+    assert_eq!(status.edits, 0);
+    assert_eq!(
+        std::fs::read_dir(second.root.join("originals"))
+            .unwrap()
+            .count(),
+        1,
+        "only the shared library's log is kept"
+    );
+    server.stop().unwrap();
+}
+
 struct Web {
     agent: ureq::Agent,
     base: String,
@@ -299,7 +358,10 @@ fn mcp_clients_sign_in_with_oauth_and_people_manage_tokens() {
     .unwrap();
     let web = Web::new(format!("http://{}", server.address));
     let (status, _, health) = web.get("/health", None);
-    assert_eq!((status, health.as_str()), (200, r#"{"status":"ok"}"#));
+    assert_eq!(status, 200);
+    let health: Value = serde_json::from_str(&health).unwrap();
+    assert_eq!(health["status"], "ok");
+    assert!(health["revision"].is_string());
 
     // Discovery: an unauthenticated MCP request points at the metadata.
     let (status, challenge, _) = web.json(

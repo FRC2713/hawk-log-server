@@ -241,6 +241,28 @@ impl Remote {
         self.pull(library, c)
     }
 
+    /// Make an existing library into a copy of the shared library, then sync. With
+    /// `send`, its logs and edits are sent, which needs an empty shared library;
+    /// without it, they are deleted and the copy takes the shared library's data.
+    /// The shared library itself is never cleared.
+    pub fn link(&self, library: &Library, send: bool, c: &Control) -> Result<SyncOutcome> {
+        let shared = self.status()?;
+        if shared.copy {
+            return Err(Error::new(
+                "invalid_arguments",
+                "That address serves a copy, not a shared library",
+            ));
+        }
+        if send && shared.edits > 0 && library.sync_status(c)?.edits > 0 {
+            return Err(Error::new(
+                "shared_library_not_empty",
+                "The shared library already has data, so this library's logs and edits can't be sent to it. To link anyway, delete this library's data as part of linking",
+            ));
+        }
+        library.link_replica(&shared.library_id, &self.base, send, c)?;
+        self.sync(library, c)
+    }
+
     /// Push this copy's edits in order, uploading each imported log first.
     pub fn push(&self, library: &Library, c: &Control) -> Result<PushOutcome> {
         let mut outcome = PushOutcome::default();
