@@ -1,21 +1,29 @@
-name: Release
-# Pushing a tag such as v0.2.0 builds the Linux server and opens a draft GitHub
-# release with the archive and SHA256SUMS. Publish the draft by hand after checking
-# it. Running it by hand builds the same files as a workflow artifact, without a
-# release.
+name: Publish
+# Every push to main builds the Linux server, tests it, smoke-tests the packaged
+# archive, then publishes it as the GitHub release server-<12-character commit>,
+# marked latest. The server installs it itself with `sudo hawk-scope-update`
+# (deploy/update.sh), so a release existing is the evidence that the build passed.
+# Only the newest 20 server releases are kept. Running it by hand on another branch
+# builds and tests without publishing.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: publish-${{ github.ref }}
+
 jobs:
   server-linux:
     # Ubuntu 22.04's glibc 2.35 lets the binary run on Debian 12 or later and
-    # Ubuntu 22.04 or later.
+    # Ubuntu 22.04 or later. Keep a standard runner: they're free for public
+    # repositories, larger runners aren't.
     runs-on: ubuntu-22.04
+    env:
+      HAWK_SCOPE_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,15 +36,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
-      - name: Version
-        id: version
+      - name: Name
+        id: name
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
-            echo "Tag ${GITHUB_REF_NAME} doesn't match Cargo.toml version $version" >&2
-            exit 1
-          fi
-          echo "name=hawk-scope-server-$version-linux-amd64" >> "$GITHUB_OUTPUT"
+          echo "archive=hawk-scope-server-$version-${GITHUB_SHA::12}-linux-amd64" >> "$GITHUB_OUTPUT"
+          echo "tag=server-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
       - run: python scripts/package_runtime.py
       - name: Server tests
         run: cargo test --locked --no-default-features --features server --lib
@@ -49,14 +54,17 @@ jobs:
           [ "$(printf '%s\nGLIBC_2.35\n' "$needed" | sort -V | tail -n 1)" = GLIBC_2.35 ]
       - name: Package
         env:
-          NAME: ${{ steps.version.outputs.name }}
+          NAME: ${{ steps.name.outputs.archive }}
         run: |
+          # Packaging reads `cargo metadata --offline`, which needs every locked
+          # crate, including the desktop ones the server build skipped.
+          cargo fetch --locked
           python scripts/package_application.py --binary target/release/hawk-scope --output "dist/$NAME" --include-deploy
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
           cd dist && sha256sum -- "$NAME.tar.gz" > SHA256SUMS && cat SHA256SUMS
       - name: Smoke test the packaged server
         env:
-          NAME: ${{ steps.version.outputs.name }}
+          NAME: ${{ steps.name.outputs.archive }}
         run: |
           app="$PWD/dist/$NAME/hawk-scope"
           library="$RUNNER_TEMP/library"
@@ -64,22 +72,25 @@ jobs:
           HAWK_SCOPE_LIBRARY="$library" HAWK_SCOPE_LISTEN=127.0.0.1:8750 "$app" serve &
           server=$!
           for _ in $(seq 30); do curl -fsS http://127.0.0.1:8750/health && break; sleep 1; done
-          curl -fsS http://127.0.0.1:8750/health | grep -q '"ok"'
+          curl -fsS http://127.0.0.1:8750/health | grep -q "\"revision\":\"$GITHUB_SHA\""
           kill -TERM "$server"
           wait "$server"
-          sh -n "dist/$NAME/deploy/install.sh" "dist/$NAME/deploy/backup.sh"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: server-linux
-          path: |
-            dist/*.tar.gz
-            dist/SHA256SUMS
-      - name: Draft release
-        if: github.ref_type == 'tag'
+          sh -n "dist/$NAME/deploy/install.sh" "dist/$NAME/deploy/backup.sh" "dist/$NAME/deploy/update.sh"
+      - name: Release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: ${{ steps.version.outputs.name }}
+          NAME: ${{ steps.name.outputs.archive }}
+          TAG: ${{ steps.name.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/$NAME.tar.gz" dist/SHA256SUMS --draft \
-            --title "Hawk Scope ${GITHUB_REF_NAME#v}" \
-            --notes "Install or upgrade the server with deploy/install.sh; see deploy/README.md."
+          gh release create "$TAG" "dist/$NAME.tar.gz" dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --latest --title "Server ${GITHUB_SHA::12}" \
+            --notes "Built from $GITHUB_SHA. Install it on the server with: sudo hawk-scope-update ${GITHUB_SHA::12}"
+          # Keep the newest 20 server releases, enough to roll back.
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("server-"))] | sort_by(.createdAt) | reverse | .[20:] | .[].tagName' |
+            while read -r old; do gh release delete "$old" --cleanup-tag --yes; done
+          {
+            echo "### Released $TAG"
+            echo "Install it on the server with: sudo hawk-scope-update ${GITHUB_SHA::12}"
+          } >> "$GITHUB_STEP_SUMMARY"

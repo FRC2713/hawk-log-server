@@ -38,16 +38,18 @@ record the reasons in [decisions](decisions.md).
       headless Claude in all three modes. Still to do: harder eval questions on a
       real team library, and a test with a real claude.ai connector behind Caddy.
    4. **Sync sign-in.** Built: a copy remembers its server at `sync join`, and
-      `sign-in`/`sign-out` keep the token in the OS keychain. Still to do: measure a
+      `sign-in`/`sign-out` keep the token in the OS keychain. An existing library
+      links from Library details or `sync join`: it sends its edits to an empty
+      shared library, or deletes its own data first. Still to do: measure a
       pull of a real season's logs.
    5. **Desktop sync status.** Built: a Sync button for copies with waiting and
       to-review counts, progress with actual counts, sign-in, and conflicts and refused
       edits listed with Dismiss (also `sync problems` and `sync dismiss`).
-   6. **Deploy.** Packaged: a tagged release drafts the Linux server archive, and
-      `deploy/` holds the install script, systemd units and a nightly R2 backup; the
-      server checks the suite's signed session. Still to do: the Proxmox container,
-      the tailnet, R2, the `scope.` site in hawk_suite, and the real claude.ai
-      connector test.
+   6. **Deploy.** Packaged: each push to main publishes the server as a GitHub
+      release that the container installs with `hawk-scope-update`, and `deploy/`
+      holds the install and update scripts, systemd units and a nightly R2 backup; the server checks the suite's signed session. Still to do: the Proxmox
+      container, the WireGuard link, R2, the `scope.` site in hawk_suite, and the
+      real claude.ai connector test.
 
    Still open: who may create robots; whether replicas pull Parquet when re-importing
    is too slow (measure 10 GB first); and how Slack users map to roles.

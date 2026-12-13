@@ -7,14 +7,40 @@ belong in tests, not here.
 
 ## Sharing and agent access
 
+- **2026-12-12: The server installs its own releases from GitHub.** Each push to
+  main publishes the release `server-<commit>` (archive and `SHA256SUMS`), marked
+  latest; GitHub keeps the newest 20. On the container, `hawk-scope-update
+  [commit]` downloads one, checks it and installs it. Why: nothing has to reach
+  into the home network to deploy, so Actions holds no deploy key and the Linode's
+  WireGuard link carries only Caddy's traffic. The build stays on a standard
+  GitHub-hosted runner, which is free for public repositories; a self-hosted
+  runner on Proxmox would run workflow code from a public repository at home.
+  Replaces: hawk_suite deploys the server (2026-12-06).
+- **2026-12-07: An existing library links by sending its edits, only to an empty
+  shared library.** Every edit is already in the library's operation log, so linking
+  marks those edits waiting and pushes them; the first pull then replaces every shared
+  table with the server's version. Linking into a shared library that has data is
+  refused unless the person deletes their own library's data first. Nothing ever
+  clears the shared library. Why: two libraries' robots, sessions and names can't be
+  merged without a review screen for duplicates, and a team links one library
+  first, then everyone else joins it.
 - **2026-12-03: The server runs at home and checks the suite session itself.** It runs
   in a Proxmox LXC as a systemd service from a release archive, not in the suite's
   Docker stack: the suite's 2 GB Linode can't hold 2 GB queries. Caddy on the Linode
-  reaches it over a tailnet of its own, whose access rules allow only the Linode to
-  port 8750. Because Caddy is on another machine, the server doesn't trust identity
+  reaches it over a WireGuard link the container dials out to, which accepts only
+  port 8750. Rejected: a separate tailnet, which needs a second Tailscale identity
+  or a paid plan, and tailcat, which is new and relays through rate-limited public
+  servers by default. Because Caddy is on another machine, the server doesn't trust identity
   headers; it verifies the gateway's RS-signed `AUTHP_ACCESS_TOKEN` cookie (issuer,
   `hawk-suite` audience, workspace, `suite/member` role) with the suite's public key.
   Replaces: `serve --sign-in-header`.
+- **2026-12-06 (superseded 2026-12-12): hawk_suite deploys the server.** Each push to main publishes an
+  image holding only the server archive, tagged `sha-<commit>` after its smoke test.
+  The suite pins it like its apps, and Deploy hands it to the container over
+  WireGuard through an SSH key that can run only `hawk-scope-receive`. Deploy checks
+  the container in preflight, so it changes nothing when home is offline. Why: one
+  reviewed release path for everything the gateway fronts. Replaces: tagged GitHub
+  releases.
 - **2026-12-03: Backups store each original once.** Nightly snapshots hold the
   catalog tables; log files go to a shared `originals/` area because they are
   content-addressed and never change. Why: a full copy of a season of logs every

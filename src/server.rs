@@ -241,9 +241,11 @@ fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Answers once the server is listening with its library open.
+/// Answers once the server is listening with its library open. The revision is the
+/// commit a release build came from, so a deployment can confirm what's running.
 async fn health() -> Response {
-    Json(json!({"status":"ok"})).into_response()
+    let revision = option_env!("HAWK_SCOPE_REVISION").unwrap_or("unknown");
+    Json(json!({"status": "ok", "revision": revision})).into_response()
 }
 
 fn status_for(code: &str) -> StatusCode {

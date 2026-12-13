@@ -2,10 +2,11 @@
 
 The team's shared library runs in a Proxmox LXC at home. Caddy on the suite's
 Linode serves it at `https://scope.<domain>` and reaches the container over a
-dedicated tailnet. Nightly backups go to Cloudflare R2.
+WireGuard link that the container dials out to, so nothing at home is opened to
+the internet. Nightly backups go to Cloudflare R2.
 
 ```
-Internet ─▶ Linode: Caddy (Docker) ─▶ tailnet "hawk-scope" ─▶ LXC: hawk-scope serve :8750
+Internet ─▶ Linode: Caddy (Docker) ─▶ WireGuard 10.88.0.1 ─▶ 10.88.0.2 LXC: hawk-scope serve :8750
 Your desktop ─▶ your own tailnet (unchanged) ─▶ Proxmox host ─▶ pct enter <id>
 ```
 
@@ -21,63 +22,97 @@ since systemd's sandboxing needs it.
 - Root disk 8 GB. A separate mount point at `/var/lib/hawk-scope` of about 60 GB,
   enough for the library plus a backup's local copy, which is the same size again.
 
-Give the container the TUN device Tailscale needs. On the Proxmox host, add to
-`/etc/pve/lxc/<id>.conf`, then restart the container:
+Inside the container:
+
+```sh
+apt update && apt install -y curl rclone python3 ca-certificates wireguard-tools iptables openssh-server
+```
+
+## 2. The WireGuard link
+
+The container connects out to the Linode and keeps the link open, so your home
+router needs no port forwarding. The link carries only the two addresses
+`10.88.0.1` (Linode) and `10.88.0.2` (container), and the container accepts only
+port 8750, for Caddy, over it. Your personal tailnet isn't involved.
+
+1. On both machines, make a key pair:
+   ```sh
+   umask 077; wg genkey | tee /etc/wireguard/private.key | wg pubkey
+   ```
+   The printed line is that machine's public key.
+2. On the Linode host (not in a container), install `wireguard-tools` and write
+   `/etc/wireguard/wg0.conf`:
+   ```ini
+   [Interface]
+   Address = 10.88.0.1/32
+   ListenPort = 51820
+   PostUp = wg set %i private-key /etc/wireguard/private.key
+
+   [Peer]
+   # Hawk Scope container
+   PublicKey = <container public key>
+   AllowedIPs = 10.88.0.2/32
+   ```
+   Allow UDP 51820 in, both in the Linode Cloud Firewall (if you use one) and in
+   the host's firewall.
+3. In the container, write `/etc/wireguard/wg0.conf`:
+   ```ini
+   [Interface]
+   Address = 10.88.0.2/32
+   PostUp = wg set %i private-key /etc/wireguard/private.key
+   # The Linode may reach the server, and nothing else here.
+   PostUp = iptables -A INPUT -i %i -p tcp --dport 8750 -j ACCEPT
+   PostUp = iptables -A INPUT -i %i -j DROP
+   PostDown = iptables -D INPUT -i %i -p tcp --dport 8750 -j ACCEPT
+   PostDown = iptables -D INPUT -i %i -j DROP
+
+   [Peer]
+   # Linode
+   PublicKey = <Linode public key>
+   Endpoint = <Linode public IP>:51820
+   AllowedIPs = 10.88.0.1/32
+   PersistentKeepalive = 25
+   ```
+4. On both: `systemctl enable --now wg-quick@wg0`.
+
+Check: `wg show` on either side shows a recent handshake. Once the server is
+running (step 5), `curl http://10.88.0.2:8750/health` from the Linode answers.
+
+Docker containers on the Linode, Caddy among them, reach `10.88.0.2` through the
+host with no extra setup.
+
+If `wg-quick` fails in the container with "Operation not supported", the
+unprivileged container can't create a kernel WireGuard interface. Use the
+userspace one instead: `apt install wireguard-go`, and give the container the TUN
+device by adding to `/etc/pve/lxc/<id>.conf` on the Proxmox host, then restarting
+it:
 
 ```
 lxc.cgroup2.devices.allow: c 10:200 rwm
 lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 ```
 
-Inside the container:
-
-```sh
-apt update && apt install -y curl rclone python3 ca-certificates
-curl -fsSL https://tailscale.com/install.sh | sh
-```
-
-## 2. The tailnet
-
-Use a tailnet of its own, not your personal one, so the Linode can reach only this
-server and nothing else of yours.
-
-1. Create it with a team identity, such as a GitHub organization login.
-2. In **Access controls**, replace the policy with:
-   ```json
-   {
-     "tagOwners": {
-       "tag:suite-proxy": ["autogroup:admin"],
-       "tag:hawk-scope":  ["autogroup:admin"]
-     },
-     "grants": [
-       { "src": ["tag:suite-proxy"], "dst": ["tag:hawk-scope"], "ip": ["tcp:8750"] }
-     ]
-   }
-   ```
-   The Linode may open port 8750 on the container; the container may open nothing.
-   Tagged machines don't expire, so the link doesn't drop after 180 days.
-3. Create two single-use, pre-approved auth keys: one tagged `tag:hawk-scope`, one
-   tagged `tag:suite-proxy`.
-4. In the container: `tailscale up --auth-key=<hawk-scope key>`. Note the address
-   from `tailscale ip -4`.
-5. On the Linode host (not in a container):
-   `tailscale up --auth-key=<suite-proxy key> --accept-dns=false`. The DNS flag
-   leaves the Linode's and Docker's DNS alone.
-
-Check from the Linode: `tailscale ping <container address>` answers.
-
 ## 3. Install
 
-Download the release archive and `SHA256SUMS` from the GitHub release, copy both
-into the container, then:
+Each push to main here builds and tests the server and publishes it as a GitHub
+release named `server-<commit>`. The container downloads and installs releases
+itself, so GitHub and the Linode never connect to it to deploy.
+
+Install the first release, which also installs `hawk-scope-update` for later
+ones:
 
 ```sh
-tar -xzf hawk-scope-server-<version>-linux-amd64.tar.gz hawk-scope-server-<version>-linux-amd64/deploy/install.sh
-sudo sh hawk-scope-server-<version>-linux-amd64/deploy/install.sh hawk-scope-server-<version>-linux-amd64.tar.gz
+curl -fsSL -o /tmp/hawk-scope-update https://raw.githubusercontent.com/FRC2713/hawk-scope/main/deploy/update.sh
+sudo sh /tmp/hawk-scope-update && rm /tmp/hawk-scope-update
 ```
 
-The first install creates the `hawk-scope` user, `/var/lib/hawk-scope`, and
-`/etc/hawk-scope/serve.env` and `backup.env` from the examples.
+It checks the archive against the release's `SHA256SUMS` and runs the archive's
+`install.sh`. The first install creates the `hawk-scope` user, `/var/lib/hawk-scope`,
+and `/etc/hawk-scope/serve.env` and `backup.env` from the examples. It doesn't start
+the server; finish the next two steps first.
+
+`install.sh` also works by hand with an archive and its `SHA256SUMS`, for a
+machine that can't reach GitHub.
 
 ## 4. Settings
 
@@ -90,13 +125,12 @@ Edit `/etc/hawk-scope/serve.env`:
   suite's `HAWK_AUTH_PUBLIC_KEY_BASE64` into it (`base64 -d`), mode 644. It's the
   public half only.
 
-The server listens on every address at port 8750, so Caddy reaches it over the
-tailnet and it doesn't depend on Tailscale starting first. Machines on your home
-network can reach it too. That's harmless: the server checks the suite's signed
-session cookie itself on the token page and the sign-in page, and bearer tokens
-everywhere else, so a request that skips Caddy can't claim to be anyone. To close
-it anyway, allow port 8750 only from the `tailscale0` interface in the
-container's Proxmox firewall.
+The server listens on every address at port 8750, so it doesn't depend on
+WireGuard starting first. Machines on your home network can reach it too. That's
+harmless: the server checks the suite's signed session cookie itself on the
+token page and the sign-in page, and bearer tokens everywhere else, so a request
+that skips Caddy can't claim to be anyone. To close it anyway, block port 8750 on
+the container's network device in its Proxmox firewall.
 
 ## 5. The library
 
@@ -116,9 +150,11 @@ systemctl enable --now hawk-scope
 curl http://127.0.0.1:8750/health
 ```
 
-Your computer's library is now separate from the server's. To keep working with
-the shared one, join it from an empty folder: `hawk-scope --library <new folder>
-sync join --remote https://scope.<domain>`.
+The server starts with an empty library. Your computer's library stays separate
+until you link it. To send its logs and edits to the empty server, use **Shared
+library** in the desktop app's Library details, or `hawk-scope --library <folder>
+sync join --remote https://scope.<domain>`. Everyone after that joins from an empty
+folder, or links with `--delete-local`.
 
 ## 6. Caddy
 
@@ -134,19 +170,21 @@ scope.__DOMAIN__ {
         @signIn path /tokens /oauth/authorize
         route @signIn {
             authorize with suite
-            reverse_proxy <tailnet address>:8750
+            reverse_proxy 10.88.0.2:8750
         }
         @api path /v1/* /mcp /oauth/token /oauth/register /.well-known/* /health
         handle @api {
-            reverse_proxy <tailnet address>:8750
+            reverse_proxy 10.88.0.2:8750
         }
         respond "Page not found." 404
     }
 }
 ```
 
-This belongs in hawk_suite's `config/authentication/Caddyfile.template`, through
-its reviewed release path, with a `scope` A record pointing at the Linode.
+hawk_suite's `config/authentication/Caddyfile.template` holds this site and
+renders it when the suite's Actions variable `HAWK_SCOPE_ADDRESS` is set to
+`10.88.0.2`. Add a `scope` A record pointing at the Linode, then run the suite's
+Deploy.
 
 Check: `https://scope.<domain>/health` answers, and `https://scope.<domain>/tokens`
 asks you to sign in with Slack, then lists your tokens.
@@ -201,15 +239,22 @@ Try this once after the first backup, into a scratch folder, to know it works.
 
 ## Upgrades
 
+Merge to main here and wait for the Publish run to finish. Then, in the container:
+
 ```sh
-sudo sh /opt/hawk-scope/current/deploy/install.sh hawk-scope-server-<new>-linux-amd64.tar.gz
+sudo hawk-scope-update                 # the newest build of main
+sudo hawk-scope-update <commit>        # a specific build, such as one to go back to
 ```
 
-The script restarts the server and shows its status. Earlier versions stay in
-`/opt/hawk-scope/releases`; to go back to one:
+It installs the release, restarts the server and waits until `/health` reports
+the new commit. GitHub keeps the newest 20 builds.
+
+Installed releases stay in `/opt/hawk-scope/releases`, named
+`<version>-<commit>`, and installing one again switches straight back to it. To
+switch without downloading:
 
 ```sh
-sudo ln -sfn releases/<version> /opt/hawk-scope/current && sudo systemctl restart hawk-scope
+sudo ln -sfn releases/<version>-<commit> /opt/hawk-scope/current && sudo systemctl restart hawk-scope
 ```
 
 Downgrading across a library schema change isn't possible; restore a backup
@@ -219,7 +264,8 @@ instead.
 
 - `journalctl -u hawk-scope -n 100` shows why the server stopped.
 - `status=226/NAMESPACE`: systemd's sandboxing needs nesting on the container.
-- Caddy can't reach the server: from the Linode, `tailscale ping <container
-  address>` and `curl http://<container address>:8750/health`.
+- Caddy can't reach the server: run `wg show` in the container. No recent
+  handshake means the Linode's UDP 51820 is blocked or a key or endpoint is wrong.
+  With a handshake, try `curl http://10.88.0.2:8750/health` from the Linode.
 - `/tokens` says you aren't signed in: check the issuer (with its trailing slash),
   the team ID and the public key match the suite gateway.

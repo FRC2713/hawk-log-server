@@ -57,9 +57,11 @@ hawk-scope --library ./shared-library token create --name "Drive team laptop"
 hawk-scope --library ./shared-library serve --listen 127.0.0.1:8750
 ```
 
-For the team's server (a Proxmox container behind the Hawk suite's Caddy, with nightly backups to R2), follow [Running the Hawk Scope server](deploy/README.md). Tagging a version, such as `v0.2.0`, drafts a GitHub release with the Linux server archive and `SHA256SUMS`.
+For the team's server (a Proxmox container behind the Hawk suite's Caddy, with nightly backups to R2), follow [Running the Hawk Scope server](deploy/README.md). Each push to main publishes the server as a GitHub release, and the container installs it with `sudo hawk-scope-update`.
 
 On the laptop, substitute your team's server address and choose an empty directory for the copy. After running sign-in, paste the token and press Enter. Hawk Scope saves it in the OS keychain.
+
+To link a library you already have instead, open it in the desktop app and use **Shared library** in Library details, or run `sync join` on its folder. Linking can send the library's logs and edits only to an empty shared library. Otherwise, choose to delete them (`--delete-local`) and take the shared library's data. Linking can't be undone.
 
 ```powershell
 hawk-scope sign-in --remote https://scope.example.org
