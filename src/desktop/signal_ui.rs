@@ -269,7 +269,9 @@ impl Desktop {
                                 copy_value(
                                     ui,
                                     "Column",
-                                    &crate::core::mappings::quote_name(&format!("{name}{suffix}")),
+                                    &crate::core::names::quote_identifier(&format!(
+                                        "{name}{suffix}"
+                                    )),
                                 );
                             }
                         }

@@ -18,9 +18,6 @@ pub struct Signal {
     pub aliases: Vec<String>,
     pub field_ids: Vec<String>,
 }
-pub(crate) fn quote_name(name: &str) -> String {
-    super::names::quote_identifier(name)
-}
 pub(crate) fn read_signals(conn: &Connection, robot: Option<&str>) -> Result<Vec<Signal>> {
     let filter = robot
         .map(|r| format!(" WHERE robot_id={}", literal(r)))

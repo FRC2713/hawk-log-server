@@ -25,5 +25,6 @@ mod readable_sql;
 mod real_fixtures;
 mod recipes;
 mod regeneration;
+#[cfg(feature = "server")]
 mod server;
 mod sync;

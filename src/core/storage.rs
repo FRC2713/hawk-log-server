@@ -169,6 +169,7 @@ pub struct Library {
 }
 impl Library {
     /// Development reset: callers must obtain explicit confirmation first.
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn reset_library(&self, c: &Control) -> Result<()> {
         let root = normalize_path(std::fs::canonicalize(&self.root)?);
         if root != self.root || root.parent().is_none() {

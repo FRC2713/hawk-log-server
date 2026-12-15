@@ -533,6 +533,7 @@ impl Discovery {
         ))
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn comparison_for_field(
         &self,
         field_id: &str,

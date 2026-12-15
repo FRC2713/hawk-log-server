@@ -77,6 +77,7 @@ struct Assignment {
     filename: String,
 }
 
+#[cfg(feature = "server")]
 impl Library {
     pub(crate) fn merge_catalog(&self, c: &Control) -> Result<MergeCatalog> {
         let conn = self.connect(true, c)?;

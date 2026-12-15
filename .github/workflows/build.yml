@@ -36,6 +36,7 @@ jobs:
       - run: python scripts/package_runtime.py
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --no-default-features
+      - run: cargo test --locked --features server --test integration server::
       - run: cargo check --locked --features desktop
       - run: cargo test --locked --features desktop --lib
       - run: cargo build --locked --features desktop
