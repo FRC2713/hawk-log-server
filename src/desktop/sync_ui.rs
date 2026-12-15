@@ -341,7 +341,7 @@ impl Desktop {
                 "Send this library's logs and edits",
             );
             ui.indent("send", |ui| {
-                ui.weak("Only works while the shared library is empty.")
+                ui.weak("Matching robots share logs. Identical files are stored once.")
             });
             ui.radio_value(
                 &mut form.delete_local,

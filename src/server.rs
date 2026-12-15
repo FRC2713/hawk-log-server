@@ -209,6 +209,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/runtime", get(runtime))
         .route("/v1/catalog/{kind}", get(catalog))
+        .route("/v1/merge", get(merge_catalog))
         .route("/v1/schema", get(schema))
         .route("/v1/names", get(names))
         .route("/v1/fields", get(fields))
@@ -386,6 +387,10 @@ fn forget_token(state: &AppState, token_id: &str) {
         .lock()
         .expect("token cache lock")
         .retain(|_, (_, bearer)| bearer.token_id != token_id);
+}
+
+async fn merge_catalog(State(state): State<Arc<AppState>>) -> Response {
+    envelope(blocking(&state, QUERY_TIMEOUT, |l, c| l.merge_catalog(c)).await)
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> Response {

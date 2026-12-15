@@ -224,7 +224,7 @@ try {
         $queries = @(
             "SELECT * FROM lake.raw.robot_$robot ORDER BY _hs_source_id,_hs_source_sequence",
             "SELECT * FROM lake.raw.robot_$other ORDER BY _hs_source_id,_hs_source_sequence",
-            'SELECT id,robot_id,recording_id,sha256,byte_length,original_path FROM catalog.sources ORDER BY id',
+            'SELECT id,robot_id,recording_id,sha256,byte_length,original_path FROM catalog.sources JOIN catalog.files USING(sha256) ORDER BY id',
             'SELECT * FROM catalog.source_provenance ORDER BY source_id',
             'SELECT * FROM catalog.sessions ORDER BY id',
             'SELECT * FROM catalog.practice_metadata ORDER BY session_id',

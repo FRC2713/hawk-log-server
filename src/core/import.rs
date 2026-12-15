@@ -115,7 +115,7 @@ fn loose_create_choice(
 ) -> Result<Option<Error>> {
     let mut sessions = Vec::new();
     let mut has_new = false;
-    let mut statement = conn.prepare("SELECT DISTINCT r.session_id FROM catalog.sources s JOIN catalog.recordings r ON r.id=s.recording_id JOIN catalog.sessions session ON session.id=r.session_id WHERE s.robot_id=? AND session.robot_id=? AND s.sha256=? AND s.byte_length=?")?;
+    let mut statement = conn.prepare("SELECT DISTINCT r.session_id FROM catalog.sources s JOIN catalog.files f USING(sha256) JOIN catalog.recordings r ON r.id=s.recording_id JOIN catalog.sessions session ON session.id=r.session_id WHERE s.robot_id=? AND session.robot_id=? AND s.sha256=? AND f.byte_length=?")?;
     for (digest, length) in fingerprints {
         let found = statement
             .query_map(params![robot, robot, digest, length], |row| {
@@ -542,7 +542,7 @@ impl Library {
         let Some(directory) = &assignment.run_directory else {
             return self.check_loose_destination(conn, inputs, robot, assignment, c);
         };
-        let mut statement = conn.prepare("SELECT p.relative_path,s.sha256,s.byte_length,r.id,r.session_id FROM catalog.source_provenance p JOIN catalog.sources s ON s.id=p.source_id JOIN catalog.recordings r ON r.id=s.recording_id JOIN catalog.sessions session ON session.id=r.session_id WHERE p.run_directory=? AND p.robot_id=? AND s.robot_id=? AND session.robot_id=? AND p.format='hoot'")?;
+        let mut statement = conn.prepare("SELECT p.relative_path,s.sha256,f.byte_length,r.id,r.session_id FROM catalog.source_provenance p JOIN catalog.sources s ON s.id=p.source_id JOIN catalog.files f USING(sha256) JOIN catalog.recordings r ON r.id=s.recording_id JOIN catalog.sessions session ON session.id=r.session_id WHERE p.run_directory=? AND p.robot_id=? AND s.robot_id=? AND session.robot_id=? AND p.format='hoot'")?;
         let anchors = statement
             .query_map(
                 params![directory.to_string_lossy().as_ref(), robot, robot, robot],
@@ -823,8 +823,34 @@ impl Library {
         staged.sync_all()?;
         drop(staged);
         let digest = format!("{:x}", hash.finalize());
-        // Every library that imports this content for this robot names it the same.
-        let source = derived_id(&["source", robot, &digest, &length.to_string()]);
+        // The primary source and its fields have stable identities across libraries.
+        // Explicit additional assignments need distinct field and alignment identities.
+        // Permission is granted per batch, but only a file already in the
+        // catalog needs a second assignment. Replay uses the recorded choice.
+        let options = if options.allow_additional_robot && replay.is_none() {
+            ImportOptions {
+                allow_additional_robot: conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM catalog.sources WHERE sha256=?)",
+                    [&digest],
+                    |row| row.get(0),
+                )?,
+            }
+        } else {
+            options
+        };
+        let file_id = file_id(&digest);
+        let recording = assignment.map(|a| a.recording.clone()).unwrap_or_else(|| {
+            if options.allow_additional_robot {
+                id()
+            } else {
+                derived_id(&["recording", &file_id])
+            }
+        });
+        let source = if options.allow_additional_robot {
+            derived_id(&["assignment", &recording, &digest])
+        } else {
+            file_id.clone()
+        };
         if let Some((operation, _)) = replay {
             if operation.sha256 != digest
                 || operation.byte_length != length
@@ -879,11 +905,11 @@ impl Library {
             std::fs::remove_file(&staging)?;
             return Ok(outcome);
         }
-        let relative = format!("originals/{source}.{extension}");
+        let relative = format!("originals/{file_id}.{extension}");
         let retained = self.root.join(&relative);
         // A cancelled attempt or a pulled copy may already hold this exact content.
         if retained.exists() {
-            if file_digest(&retained)? != (digest.clone(), length) {
+            if review::fingerprint(&retained, c)? != (digest.clone(), length) {
                 std::fs::remove_file(&staging)?;
                 return Err(Error::new(
                     "invalid_catalog",
@@ -909,9 +935,6 @@ impl Library {
             let session = assignment
                 .map(|a| a.session.clone())
                 .unwrap_or_else(|| derived_id(&["session", &source]));
-            let recording = assignment
-                .map(|a| a.recording.clone())
-                .unwrap_or_else(|| derived_id(&["recording", &source]));
             let mut created_label = None;
             let session_exists: i64 = conn.query_row(
                 "SELECT count(*) FROM catalog.sessions WHERE id=? AND robot_id=?",
@@ -946,7 +969,11 @@ impl Library {
                 .as_ref()
                 .map(|r| r.header().compliancy as i64)
                 .unwrap_or(reader.get_version() as i64);
-            conn.execute("INSERT INTO catalog.sources SELECT ?,?,?,?,?,?,?,?,?,1,modified_sequence,?,? FROM catalog.library",params![source,robot,recording,digest,length,relative,original_text,decoder,version,id(),observations])?;
+            conn.execute(
+                "INSERT INTO catalog.files SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM catalog.files WHERE sha256=?)",
+                params![digest,length,relative,digest],
+            )?;
+            conn.execute("INSERT INTO catalog.sources SELECT ?,?,?,?,?,?,?,1,modified_sequence,?,? FROM catalog.library",params![source,robot,recording,digest,original_text,decoder,version,id(),observations])?;
             if (!hoot && version == 256) || (hoot && version == 19) {
                 conn.execute("INSERT INTO catalog.session_references SELECT ?,?,'source_reference',1 WHERE NOT EXISTS (SELECT 1 FROM catalog.session_references WHERE session_id=?)", params![session,source,session])?;
             }
@@ -1155,6 +1182,10 @@ fn require_robot(conn: &duckdb::Connection, robot: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn file_id(digest: &str) -> String {
+    derived_id(&["file", digest])
+}
+
 fn duplicate_import(
     conn: &duckdb::Connection,
     robot: &str,
@@ -1178,7 +1209,7 @@ fn duplicate_import(
     }
     require_robot(conn, robot)?;
     let prior = conn.query_row(
-            "SELECT id,robot_id,observations FROM catalog.sources WHERE robot_id=? AND sha256=? AND byte_length=?",
+            "SELECT id,robot_id,observations FROM catalog.sources JOIN catalog.files USING(sha256) WHERE robot_id=? AND sha256=? AND byte_length=?",
             params![robot, digest, length],
             |r| {
                 Ok((
@@ -1202,7 +1233,7 @@ fn duplicate_import(
     }
     if !options.allow_additional_robot {
         let mut statement = conn.prepare(
-                "SELECT id,robot_id FROM catalog.sources WHERE sha256=? AND byte_length=? ORDER BY robot_id,id",
+                "SELECT id,robot_id FROM catalog.sources JOIN catalog.files USING(sha256) WHERE sha256=? AND byte_length=? ORDER BY robot_id,id",
             )?;
         let owners = statement.query_map(params![digest, length], |row| {
                 Ok(serde_json::json!({"source_id": row.get::<_, String>(0)?, "robot_id": row.get::<_, String>(1)?}))
@@ -1218,22 +1249,6 @@ fn duplicate_import(
         }
     }
     Ok(None)
-}
-
-fn file_digest(path: &Path) -> Result<(String, i64)> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut length = 0i64;
-    let mut buffer = vec![0u8; 1024 * 1024];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-        length += n as i64;
-    }
-    Ok((format!("{:x}", hash.finalize()), length))
 }
 
 fn promote_original(from: &Path, to: &Path) -> Result<()> {

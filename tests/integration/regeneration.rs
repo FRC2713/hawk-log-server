@@ -36,7 +36,7 @@ fn mixed_formats_regenerate_with_stable_identity_and_cross_process_snapshot() {
     assert!(batch.complete);
     let sources = rows(
         &l,
-        "SELECT id,retained_path FROM catalog.sources ORDER BY id",
+        "SELECT id,retained_path FROM catalog.sources JOIN catalog.files USING(sha256) ORDER BY id",
     );
     let practice = rows(&l, "SELECT id FROM catalog.sessions WHERE name='Practice'");
     l.update_practice(

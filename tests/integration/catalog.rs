@@ -380,6 +380,20 @@ fn additional_robot_preserves_owners_and_retries_own_source() {
     let path = dir.path().join("same.wpilog");
     common::fixture(&path, false);
     let first = library.import(&path, &a, &c).unwrap();
+    // A batch can permit additional assignments and still include new files.
+    let other = hawk_scope::core::Library::open(dir.path().join("other")).unwrap();
+    let robot = other.create_robot("Another", 2026, None, &c).unwrap();
+    let independent = other
+        .import_with_options(
+            &path,
+            &robot,
+            ImportOptions {
+                allow_additional_robot: true,
+            },
+            &c,
+        )
+        .unwrap();
+    assert_eq!(independent.source_id, first.source_id);
     let before = library.discover("sources", Some(&a), &c).unwrap().rows;
     let choice = library.import(&path, &b, &c).unwrap_err();
     assert_eq!(choice.code, "required_choice");
@@ -399,6 +413,14 @@ fn additional_robot_preserves_owners_and_retries_own_source() {
         )
         .unwrap();
     assert_ne!(first.source_id, second.source_id);
+    assert_eq!(library.discover("files", None, &c).unwrap().rows.len(), 1);
+    assert_eq!(
+        std::fs::read_dir(library.root.join("originals"))
+            .unwrap()
+            .count(),
+        1
+    );
+    library.regenerate(&second.source_id, &c).unwrap();
     assert_eq!(
         library.discover("sources", Some(&a), &c).unwrap().rows,
         before

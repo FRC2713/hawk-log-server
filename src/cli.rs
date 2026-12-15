@@ -72,7 +72,7 @@ struct RemoteArgs {
 #[derive(Subcommand)]
 enum SyncCommand {
     /// Make --library into a copy of the shared library. An existing library's logs
-    /// and edits are sent, which needs an empty shared library, unless
+    /// and edits are merged with the shared library unless
     /// --delete-local deletes them first. Uses HAWK_SCOPE_TOKEN, or the token saved
     /// by sign-in.
     Join {
@@ -229,7 +229,7 @@ enum Command {
         command: RobotCommand,
     },
     Catalog {
-        #[arg(value_parser=["robots","sessions","recordings","sources","fields","signals","signal_names","alignments","source_provenance"])]
+        #[arg(value_parser=["robots","sessions","recordings","files","sources","fields","signals","signal_names","alignments","source_provenance"])]
         kind: String,
         #[arg(long)]
         robot: Option<String>,

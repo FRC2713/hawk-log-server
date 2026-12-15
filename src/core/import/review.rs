@@ -69,7 +69,7 @@ fn stops(error: &Error) -> bool {
     )
 }
 
-pub(super) fn fingerprint(path: &Path, c: &Control) -> Result<(String, i64)> {
+pub(crate) fn fingerprint(path: &Path, c: &Control) -> Result<(String, i64)> {
     c.check()?;
     require_regular_file(path)?;
     let mut file = File::open(path)?;
@@ -159,7 +159,7 @@ impl Library {
                 "Every batch must contain nonempty input groups",
             ));
         }
-        let mut owner_query = conn.prepare("SELECT DISTINCT robot_id FROM catalog.sources WHERE sha256=? AND byte_length=? ORDER BY robot_id")?;
+        let mut owner_query = conn.prepare("SELECT DISTINCT robot_id FROM catalog.sources JOIN catalog.files USING(sha256) WHERE sha256=? AND byte_length=? ORDER BY robot_id")?;
         // Cache fingerprints once and include pending destinations in ownership review.
         // Exclusions never open content, even when another entry is unreadable.
         let fingerprints = &mut inspection.fingerprints;

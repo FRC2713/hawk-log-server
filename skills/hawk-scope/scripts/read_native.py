@@ -51,10 +51,10 @@ def run(args):
         conn.execute('ATTACH ' + literal('ducklake:sqlite:' + (library / 'catalog.sqlite').as_posix()) +
                      ' AS analysis (DATA_PATH ' + literal((library / 'data').as_posix()) + ', AUTOMATIC_MIGRATION false, READ_ONLY)')
         conn.execute('USE analysis; BEGIN')
-        if conn.execute('SELECT schema_version FROM analysis.catalog.library').fetchall() != [(17,)]:
-            raise ValueError('Unsupported metadata schema; require 16')
-        if conn.execute('SELECT contract_version,generator_version,metadata_version FROM analysis.discovery.contract').fetchall() != [(4, 4, 17)]:
-            raise ValueError('Unsupported public contract; require contract/generator 4 and metadata 17')
+        if conn.execute('SELECT schema_version FROM analysis.catalog.library').fetchall() != [(18,)]:
+            raise ValueError('Unsupported metadata schema; require 18')
+        if conn.execute('SELECT contract_version,generator_version,metadata_version FROM analysis.discovery.contract').fetchall() != [(4, 4, 18)]:
+            raise ValueError('Unsupported public contract; require contract/generator 4 and metadata 18')
         if conn.execute('SELECT version FROM analysis.catalog.storage_layout').fetchall() != [(1,)]:
             raise ValueError('Unsupported typed payload layout; require 1')
         def table(sql):

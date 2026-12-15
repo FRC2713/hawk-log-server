@@ -146,7 +146,7 @@ try {
         $robot = (Invoke-Hawk @('robot','create','--name','Comparison','--season','2026')).data.robot_id
         $first = (Invoke-Hawk @('import','--robot',$robot,'--new-session','Session A',$a)).data.files[0].data.source_id
         $reference = (Invoke-Hawk @('import','--robot',$robot,'--new-session','Session B',$b)).data.files[0].data.source_id
-        $sources = @(Objects (Query 'SELECT id,robot_id,recording_id,sha256,byte_length,original_path FROM catalog.sources ORDER BY id' 'sources-before-target'))
+        $sources = @(Objects (Query 'SELECT id,robot_id,recording_id,sha256,byte_length,original_path FROM catalog.sources JOIN catalog.files USING(sha256) ORDER BY id' 'sources-before-target'))
         $referenceRecording = @($sources | Where-Object id -eq $reference)[0].recording_id
         $session = (Query "SELECT session_id FROM catalog.recordings WHERE id='$referenceRecording'" 'session-b').rows[0][0]
         $target = (Invoke-Hawk @('import','--robot',$robot,'--session',$session,$c)).data.files[0].data.source_id
@@ -216,7 +216,7 @@ try {
             Assert-Rows (Query $aliasSql "alias-$($alias.column_name)") $expected.after_rows 'alias equivalence'
         }
         # Regeneration advances source revision/publication bookkeeping; compare stable metadata.
-        $recoverySql = @('SELECT * FROM catalog.signals ORDER BY id','SELECT * FROM catalog.signal_aliases ORDER BY signal_id,name','SELECT * FROM catalog.signal_fields ORDER BY signal_id,field_id','SELECT * FROM catalog.alignments ORDER BY source_id','SELECT id,robot_id,recording_id,sha256,byte_length,original_path FROM catalog.sources ORDER BY id',"SELECT * FROM lake.raw.robot_$robot ORDER BY _hs_source_id,_hs_source_sequence", "SELECT * FROM $($name.relation) ORDER BY source_key,source_time_us")
+        $recoverySql = @('SELECT * FROM catalog.signals ORDER BY id','SELECT * FROM catalog.signal_aliases ORDER BY signal_id,name','SELECT * FROM catalog.signal_fields ORDER BY signal_id,field_id','SELECT * FROM catalog.alignments ORDER BY source_id','SELECT id,robot_id,recording_id,sha256,byte_length,original_path FROM catalog.sources JOIN catalog.files USING(sha256) ORDER BY id',"SELECT * FROM lake.raw.robot_$robot ORDER BY _hs_source_id,_hs_source_sequence", "SELECT * FROM $($name.relation) ORDER BY source_key,source_time_us")
         $baseline = @()
         for ($i=0; $i -lt $recoverySql.Count; $i++) { $q=Query $recoverySql[$i] "recovery-$i"; $baseline += Json ([ordered]@{columns=$q.columns;rows=$q.rows}) }
         $originalHashes = @{}

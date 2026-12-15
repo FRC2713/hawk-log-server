@@ -165,11 +165,11 @@ impl Catalog {
             .collect::<Result<Vec<_>>>()?;
         let source_rows = read(
             "SELECT s.id, r.session_id, s.recording_id, s.original_path,
-                    s.retained_path, s.byte_length, s.observations, s.sha256, s.decoder,
+                    f.retained_path, f.byte_length, s.observations, s.sha256, s.decoder,
                     s.format_version, s.revision, s.modified_sequence, s.publication_token,
                     coalesce((SELECT CASE a.method WHEN 'source_reference' THEN 'Local reference' WHEN 'clock_anchor' THEN 'Clock anchors' WHEN 'state_transitions' THEN 'Repeated transitions' WHEN 'manual_offset' THEN 'Manual offset' WHEN 'manual_event' THEN 'Manual event' WHEN 'correlation' THEN 'Correlation' ELSE 'Unknown alignment' END || CASE WHEN a.offset_us IS NOT NULL THEN ' (' || a.offset_us || ' us)' || CASE WHEN a.warning<>'' THEN ': ' || a.warning ELSE '' END ELSE ': ' || a.warning END FROM catalog.alignments a WHERE a.source_id=s.id),'Unknown alignment'),
                     ref.method, ref.version
-             FROM catalog.sources s JOIN catalog.recordings r ON s.recording_id=r.id
+             FROM catalog.sources s JOIN catalog.files f USING(sha256) JOIN catalog.recordings r ON s.recording_id=r.id
              LEFT JOIN catalog.session_references ref ON ref.session_id=r.session_id AND ref.source_id=s.id",
         )?;
         let provenance = read("SELECT source_id, format, run_directory, relative_path, bus, header_json, diagnostics_json FROM catalog.source_provenance")?.rows;

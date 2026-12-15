@@ -7,6 +7,15 @@ belong in tests, not here.
 
 ## Sharing and agent access
 
+- **2026-12-15: Link populated libraries by file content.** A file's SHA-256
+  identifies the original across computers. Assignments carry robot, recording
+  and import provenance. Team, season and normalized name identify a robot
+  during initial linking because two computers may have covered different events.
+  An overlap in files checks the assignments and can connect independently
+  created sessions. Repeated practice names alone do not establish identity.
+  After linking, the server's IDs are canonical. Replaces the empty-server
+  restriction from 2026-12-07.
+
 - **2026-12-12: The server installs its own releases from GitHub.** Each push to
   main publishes the release `server-<commit>` (archive and `SHA256SUMS`), marked
   latest; GitHub keeps the newest 20. On the container, `hawk-scope-update
@@ -16,7 +25,7 @@ belong in tests, not here.
   GitHub-hosted runner, which is free for public repositories; a self-hosted
   runner on Proxmox would run workflow code from a public repository at home.
   Replaces: hawk_suite deploys the server (2026-12-06).
-- **2026-12-07: An existing library links by sending its edits, only to an empty
+- **2026-12-07 (superseded 2026-12-15): An existing library links by sending its edits, only to an empty
   shared library.** Every edit is already in the library's operation log, so linking
   marks those edits waiting and pushes them; the first pull then replaces every shared
   table with the server's version. Linking into a shared library that has data is

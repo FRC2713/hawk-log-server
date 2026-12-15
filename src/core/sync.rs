@@ -4,13 +4,16 @@
 //! A replica pushes its pending operations to the server, which replays them
 //! with the same identities. The server then exports a [`ChangeSet`]: net
 //! catalog row changes from DuckLake's change feed, plus telemetry and the
-//! retained original of every changed source. Before applying it, a replica
+//! originals for newly cataloged files. Before applying it, a replica
 //! rewinds its own unconfirmed edits with DuckLake time travel, so its shared
 //! tables always equal the server's at the pulled cursor.
 use super::*;
+mod merge;
 use duckdb::{Connection, OptionalExt, params};
+use merge::MergeCatalog;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use storage::Original;
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE catalog.operations (sequence BIGINT, operation_id VARCHAR, kind VARCHAR, request_json VARCHAR, status VARCHAR, outcome_json VARCHAR); CREATE TABLE catalog.sync_state (role VARCHAR, remote_library VARCHAR, remote_url VARCHAR, cursor BIGINT);";
 
@@ -29,7 +32,7 @@ const LOCAL_TABLES: &[&str] = &[
 ];
 
 /// Version of the change set directory layout.
-const CHANGE_SET_FORMAT: u32 = 1;
+const CHANGE_SET_FORMAT: u32 = 2;
 
 /// An edit that the server can replay with the identities chosen where it was made.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,9 +257,8 @@ pub struct SourceChange {
     pub source_id: String,
     pub robot_id: String,
     pub rows: u64,
-    /// Library-relative path of the retained original, also used inside the change set.
-    pub original: String,
 }
+
 /// A directory with `manifest.json`, `catalog/*.parquet`, `telemetry/*.parquet` and `originals/*`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -268,6 +270,7 @@ pub struct ChangeSet {
     pub cursor: i64,
     pub tables: Vec<TableChange>,
     pub sources: Vec<SourceChange>,
+    pub originals: Vec<Original>,
     pub removed_sources: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -509,8 +512,8 @@ impl Library {
     }
 
     /// Make this library a copy of the shared library `remote_library` served at
-    /// `remote_url`. With `send`, its edits wait to be pushed, so the shared library
-    /// must be empty; without it, its edits and query history are deleted. Either way
+    /// `remote_url`. With `send`, its edits wait to be pushed to an empty server.
+    /// For a populated server use merge_replica. Without send, edits and history are deleted. Either way
     /// the first pull replaces every shared table with the shared library's version.
     /// Returns how many edits wait to be pushed.
     pub fn link_replica(
@@ -518,6 +521,33 @@ impl Library {
         remote_library: &str,
         remote_url: &str,
         send: bool,
+        c: &Control,
+    ) -> Result<i64> {
+        self.prepare_link(remote_library, remote_url, send, None, c)
+    }
+
+    pub(crate) fn merge_replica(
+        &self,
+        remote_library: &str,
+        remote_url: &str,
+        shared: &MergeCatalog,
+        c: &Control,
+    ) -> Result<i64> {
+        if shared.library_id != remote_library {
+            return Err(Error::new(
+                "invalid_response",
+                "The shared library changed. Try linking again",
+            ));
+        }
+        self.prepare_link(remote_library, remote_url, true, Some(shared), c)
+    }
+
+    fn prepare_link(
+        &self,
+        remote_library: &str,
+        remote_url: &str,
+        send: bool,
+        shared: Option<&MergeCatalog>,
         c: &Control,
     ) -> Result<i64> {
         if remote_library.is_empty() {
@@ -557,29 +587,7 @@ impl Library {
                     "UPDATE catalog.operations SET status='pending' WHERE status='local'",
                     [],
                 )?;
-                // A reviewed alignment names the library it was reviewed in.
-                let candidates: Vec<(String, String)> = conn
-                    .prepare("SELECT operation_id,request_json FROM catalog.operations WHERE kind='apply_alignment_candidate'")?
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<std::result::Result<_, _>>()?;
-                for (operation_id, request) in candidates {
-                    let invalid = |e: serde_json::Error| Error::new("invalid_catalog", e);
-                    let Operation::ApplyAlignmentCandidate { candidate_json } =
-                        serde_json::from_str(&request).map_err(invalid)?
-                    else {
-                        return Err(Error::new("invalid_catalog", "Unexpected edit kind"));
-                    };
-                    let mut candidate: serde_json::Value =
-                        serde_json::from_str(&candidate_json).map_err(invalid)?;
-                    candidate["library"] = remote_library.into();
-                    let operation = Operation::ApplyAlignmentCandidate {
-                        candidate_json: json(&candidate)?,
-                    };
-                    conn.execute(
-                        "UPDATE catalog.operations SET request_json=? WHERE operation_id=?",
-                        params![json(&operation)?, operation_id],
-                    )?;
-                }
+                merge::prepare_operations(&conn, remote_library, shared, c)?;
             } else {
                 conn.execute_batch(
                     "DELETE FROM catalog.operations; DELETE FROM catalog.history; DELETE FROM catalog.history_operations;",
@@ -619,7 +627,7 @@ impl Library {
         if operation_id.is_empty() || operation_id.len() > 128 {
             return Err(Error::new(
                 "invalid_arguments",
-                "Operation IDs must be 1–128 bytes",
+                "Operation IDs must be 1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“128 bytes",
             ));
         }
         {
@@ -746,10 +754,11 @@ impl Library {
                 let operation: Operation =
                     serde_json::from_str(&request).map_err(|e| Error::new("invalid_catalog", e))?;
                 let original = match &operation {
-                    Operation::Import(import) => Some(
-                        self.root
-                            .join(format!("originals/{}.{}", import.source_id, import.format)),
-                    ),
+                    Operation::Import(import) => Some(self.root.join(format!(
+                        "originals/{}.{}",
+                        import::file_id(&import.sha256),
+                        import.format
+                    ))),
                     _ => None,
                 };
                 Ok(PendingOperation {
@@ -874,6 +883,7 @@ impl Library {
             ));
         }
         let mut tables = Vec::new();
+        let mut originals = Vec::new();
         let mut sources = BTreeMap::new();
         let mut removed = BTreeSet::new();
         for (table, columns) in shared_tables(&conn)? {
@@ -909,23 +919,39 @@ impl Library {
                     std::fs::remove_file(&path)?;
                     continue;
                 }
-                if table == "sources" {
+                if table == "files" && kind == "inserted" {
                     let mut statement = conn.prepare(&format!(
-                        "SELECT id,robot_id,retained_path FROM read_parquet({})",
+                        "SELECT sha256,byte_length,retained_path FROM read_parquet({})",
                         path_sql(&path)
                     ))?;
-                    let rows = statement
-                        .query_map([], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                            ))
-                        })?
-                        .collect::<std::result::Result<Vec<_>, _>>()?;
-                    for (source, robot, original) in rows {
+                    for row in statement.query_map([], |r| {
+                        Ok(Original {
+                            sha256: r.get(0)?,
+                            byte_length: r.get(1)?,
+                            path: r.get(2)?,
+                        })
+                    })? {
+                        c.check()?;
+                        let original = row?;
+                        let path = original.checked_path()?;
+                        let copy = destination.join(path);
+                        if std::fs::hard_link(self.root.join(path), &copy).is_err() {
+                            std::fs::copy(self.root.join(path), &copy)?;
+                        }
+                        originals.push(original);
+                    }
+                }
+                if table == "sources" {
+                    let mut statement = conn.prepare(&format!(
+                        "SELECT id,robot_id FROM read_parquet({})",
+                        path_sql(&path)
+                    ))?;
+                    for row in statement
+                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    {
+                        let (source, robot) = row?;
                         if kind == "inserted" {
-                            sources.insert(source, (robot, original));
+                            sources.insert(source, robot);
                         } else {
                             removed.insert(source);
                         }
@@ -946,7 +972,7 @@ impl Library {
             .filter(|source| !sources.contains_key(source))
             .collect();
         let mut changed = Vec::new();
-        for (source, (robot, original)) in sources {
+        for (source, robot) in sources {
             c.check()?;
             let path = destination.join(format!("telemetry/{source}.parquet"));
             let rows = conn.execute(
@@ -958,18 +984,10 @@ impl Library {
                 ),
                 [],
             )? as u64;
-            let file = Path::new(&original)
-                .file_name()
-                .ok_or_else(|| Error::new("invalid_catalog", "Invalid retained original path"))?;
-            let copy = destination.join("originals").join(file);
-            if std::fs::hard_link(self.root.join(&original), &copy).is_err() {
-                std::fs::copy(self.root.join(&original), &copy)?;
-            }
             changed.push(SourceChange {
                 source_id: source,
                 robot_id: robot,
                 rows,
-                original,
             });
         }
         conn.execute_batch("COMMIT")?;
@@ -981,6 +999,7 @@ impl Library {
             cursor,
             tables,
             sources: changed,
+            originals,
             removed_sources,
         };
         let manifest = destination.join("manifest.json");
@@ -1035,15 +1054,28 @@ impl Library {
                 format!("{pending} edits haven't been pushed yet. Push them before pulling"),
             ));
         }
-        // Place originals before the catalog references them; existing files are kept.
-        for source in &set.sources {
-            let target = self.root.join(&source.original);
-            if !target.exists() {
-                let file = Path::new(&source.original)
-                    .file_name()
-                    .ok_or_else(|| Error::new("invalid_arguments", "Invalid original path"))?;
-                std::fs::copy(directory.join("originals").join(file), &target)?;
-                sync_file(&target)?;
+        // An assignment or regeneration alone never transfers the original.
+        // Verify existing originals too, including files retained before linking.
+        for original in &set.originals {
+            let path = original.checked_path()?;
+            let target = self.root.join(path);
+            let staged = directory.join(path);
+            let present = target.exists();
+            let file = if present { &target } else { &staged };
+            let (digest, length) = import::review::fingerprint(file, c)?;
+            if digest != original.sha256 || length != original.byte_length {
+                return Err(Error::new(
+                    "invalid_catalog",
+                    format!(
+                        "{path} doesn't match its file hash. Restore the original and try again"
+                    ),
+                ));
+            }
+            if !present {
+                let mut temp = tempfile::NamedTempFile::new_in(self.root.join("staging"))?;
+                std::io::copy(&mut std::fs::File::open(file)?, &mut temp)?;
+                temp.as_file().sync_all()?;
+                temp.persist_noclobber(target).map_err(|e| e.error)?;
             }
         }
         let _interrupt = InterruptGuard::start(&conn, c)?;
@@ -1154,13 +1186,27 @@ impl Library {
         }
     }
 
-    /// Delete retained originals no source refers to, such as a linked library's
-    /// deleted or refused imports. Run while holding the writer lock.
+    /// Keep the evidence for refused imports so a merge conflict never
+    /// removes the only local copy of a log.
     fn remove_unused_originals(&self, conn: &Connection) -> Result<()> {
-        let used: BTreeSet<String> = conn
-            .prepare("SELECT retained_path FROM catalog.sources")?
+        let mut used: BTreeSet<String> = conn
+            .prepare("SELECT retained_path FROM catalog.files")?
             .query_map([], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
+        let mut failed = conn.prepare(
+            "SELECT request_json FROM catalog.operations WHERE kind='import' AND status IN ('conflict','rejected')",
+        )?;
+        for request in failed.query_map([], |r| r.get::<_, String>(0))? {
+            if let Operation::Import(import) =
+                serde_json::from_str(&request?).map_err(|e| Error::new("invalid_catalog", e))?
+            {
+                used.insert(format!(
+                    "originals/{}.{}",
+                    import::file_id(&import.sha256),
+                    import.format
+                ));
+            }
+        }
         for entry in std::fs::read_dir(self.root.join("originals"))? {
             let entry = entry?;
             let relative = format!("originals/{}", entry.file_name().to_string_lossy());

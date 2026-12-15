@@ -242,7 +242,7 @@ impl Remote {
     }
 
     /// Make an existing library into a copy of the shared library, then sync. With
-    /// `send`, its logs and edits are sent, which needs an empty shared library;
+    /// `send`, its logs and edits are merged into the shared library;
     /// without it, they are deleted and the copy takes the shared library's data.
     /// The shared library itself is never cleared.
     pub fn link(&self, library: &Library, send: bool, c: &Control) -> Result<SyncOutcome> {
@@ -253,13 +253,12 @@ impl Remote {
                 "That address serves a copy, not a shared library",
             ));
         }
-        if send && shared.edits > 0 && library.sync_status(c)?.edits > 0 {
-            return Err(Error::new(
-                "shared_library_not_empty",
-                "The shared library already has data, so this library's logs and edits can't be sent to it. To link anyway, delete this library's data as part of linking",
-            ));
+        if send && shared.edits > 0 {
+            let catalog = self.get("/v1/merge")?;
+            library.merge_replica(&shared.library_id, &self.base, &catalog, c)?;
+        } else {
+            library.link_replica(&shared.library_id, &self.base, send, c)?;
         }
-        library.link_replica(&shared.library_id, &self.base, send, c)?;
         self.sync(library, c)
     }
 
@@ -329,13 +328,11 @@ impl Remote {
         }
         for source in &changes.change_set.sources {
             files.push(format!("telemetry/{}.parquet", source.source_id));
-            let original = Path::new(&source.original)
-                .file_name()
-                .ok_or_else(|| Error::new("invalid_response", "Invalid original path"))?;
-            let original = format!("originals/{}", original.to_string_lossy());
-            // A copy keeps originals it already has.
-            if !library.root.join(&original).is_file() {
-                files.push(original);
+        }
+        for original in &changes.change_set.originals {
+            let path = original.checked_path()?;
+            if !library.root.join(path).is_file() {
+                files.push(path.to_owned());
             }
         }
         let total = files.len();

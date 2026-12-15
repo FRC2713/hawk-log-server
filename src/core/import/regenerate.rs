@@ -21,7 +21,7 @@ struct Source {
     token: String,
 }
 fn source_state(conn: &duckdb::Connection, source: &str) -> Result<Source> {
-    conn.query_row("SELECT robot_id,sha256,byte_length,retained_path,decoder,format_version,revision,publication_token FROM catalog.sources WHERE id=?", [source], |r| Ok(Source {
+    conn.query_row("SELECT robot_id,sha256,byte_length,retained_path,decoder,format_version,revision,publication_token FROM catalog.sources JOIN catalog.files USING(sha256) WHERE id=?", [source], |r| Ok(Source {
         robot:r.get(0)?,digest:r.get(1)?,length:r.get(2)?,retained:r.get(3)?,decoder:r.get(4)?,format:r.get(5)?,revision:r.get(6)?,token:r.get(7)?
     })).map_err(|e| match e {
         duckdb::Error::QueryReturnedNoRows => Error::new("missing_entity", "Source does not exist"),
@@ -460,8 +460,8 @@ mod tests {
                 "UPDATE catalog.sources SET format_version=256".to_string(),
             ),
             (
-                "UPDATE catalog.sources SET retained_path='../a.wpilog'".to_string(),
-                format!("UPDATE catalog.sources SET retained_path='originals/{source}.wpilog'"),
+                "UPDATE catalog.files SET retained_path='../a.wpilog'".to_string(),
+                format!("UPDATE catalog.files SET retained_path='originals/{source}.wpilog'"),
             ),
             (
                 "UPDATE catalog.fields SET column_name='invalid'".to_string(),

@@ -61,7 +61,9 @@ For the team's server (a Proxmox container behind the Hawk suite's Caddy, with n
 
 On the laptop, substitute your team's server address and choose an empty directory for the copy. After running sign-in, paste the token and press Enter. Hawk Scope saves it in the OS keychain.
 
-To link a library you already have instead, open it in the desktop app and use **Shared library** in Library details, or run `sync join` on its folder. Linking can send the library's logs and edits only to an empty shared library. Otherwise, choose to delete them (`--delete-local`) and take the shared library's data. Linking can't be undone.
+To link a library you already have instead, open it in the desktop app and use **Shared library** in Library details, or run `sync join` on its folder. Linking merges the two libraries by default. Robots with the same team, season and name share logs, even from different events. Name matching ignores case and extra spaces. Identical files are stored once, even if they were renamed. If a log belongs to different robots or sessions, linking stops for review before sending edits. Use `--delete-local` only if you want to discard this library's logs, edits and query history and take the shared copy. Linking can't be undone.
+
+Use `catalog files` to list unique originals and `catalog sources` to see their assignments. The SHA-256 hash connects the two. This development build uses library format 18. Keep older libraries intact and reimport their originals into a new library before linking.
 
 ```powershell
 hawk-scope sign-in --remote https://scope.example.org

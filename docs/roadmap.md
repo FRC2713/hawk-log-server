@@ -39,7 +39,7 @@ record the reasons in [decisions](decisions.md).
       real team library, and a test with a real claude.ai connector behind Caddy.
    4. **Sync sign-in.** Built: a copy remembers its server at `sync join`, and
       `sign-in`/`sign-out` keep the token in the OS keychain. An existing library
-      links from Library details or `sync join`: it sends its edits to an empty
+      links from Library details or `sync join`. It merges files and edits with the
       shared library, or deletes its own data first. Still to do: measure a
       pull of a real season's logs.
    5. **Desktop sync status.** Built: a Sync button for copies with waiting and

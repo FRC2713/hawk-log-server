@@ -994,7 +994,7 @@ mod tests {
         conn.execute_batch(&format!("BEGIN;
             INSERT INTO catalog.sessions VALUES ('session','{robot}','practice',NULL,NULL,NULL,'Nested',1);
             INSERT INTO catalog.recordings VALUES ('recording','session','source','unknown');
-            INSERT INTO catalog.sources VALUES ('{source}','{robot}','recording','hash',0,'retained','original','{decoder}',256,1,1,'token',2);
+            INSERT INTO catalog.sources VALUES ('{source}','{robot}','recording','hash','original','{decoder}',256,1,1,'token',2);
             INSERT INTO catalog.fields VALUES ('{array}','{robot}','{source}',1,0,'array','double[]','f_{array}',''),('{integer}','{robot}','{source}',2,0,'integer','int64','f_{integer}','');
             INSERT INTO catalog.raw_columns VALUES ('{array}','{robot}',0),('{integer}','{robot}',1);
             INSERT INTO telemetry.robot_{robot} (source_id,field_id,source_sequence,source_time_us,value_double_list,value_bigint) VALUES ('{source}','{array}',0,10,[NULL,2.5],NULL),('{source}','{integer}',1,20,NULL,7);")).unwrap();
@@ -1027,7 +1027,7 @@ mod tests {
         for sequence in 0..10 {
             let source = format!("{:032x}", 100 - sequence);
             let field = id();
-            sql.push_str(&format!("INSERT INTO catalog.sources VALUES ('{source}','{robot}','recording','hash-{sequence}',0,'retained','original','decoder',1,1,{sequence},'token-{sequence}',1);
+            sql.push_str(&format!("INSERT INTO catalog.sources VALUES ('{source}','{robot}','recording','hash-{sequence}','original','decoder',1,1,{sequence},'token-{sequence}',1);
                 INSERT INTO catalog.fields VALUES ('{field}','{robot}','{source}',1,0,'Field {sequence}','double','f_{field}','');
                 INSERT INTO catalog.raw_columns VALUES ('{field}','{robot}',{sequence});
                 INSERT INTO telemetry.robot_{robot} (source_id,field_id,source_sequence,source_time_us,value_double) VALUES ('{source}','{field}',0,7,{sequence}.5);"));
@@ -1091,7 +1091,7 @@ mod tests {
             let conn = library.connect(false, &c).unwrap();
             conn.execute_batch(&format!("BEGIN;
                 INSERT INTO catalog.recordings VALUES ('recording','session','source','unaligned');
-                INSERT INTO catalog.sources VALUES ('{source}','{robot}','recording','hash',0,'retained','original','decoder',1,1,1,'token',4);
+                INSERT INTO catalog.sources VALUES ('{source}','{robot}','recording','hash','original','decoder',1,1,1,'token',4);
                 INSERT INTO catalog.fields VALUES ('{integer}','{robot}','{source}',1,0,'Integer','int64','f_{integer}',''),('{list}','{robot}','{source}',2,1,'List','double[]','f_{list}','');
                 INSERT INTO catalog.raw_columns VALUES ('{integer}','{robot}',0),('{list}','{robot}',1);
                 INSERT INTO telemetry.robot_{robot} (source_id,field_id,source_sequence,source_time_us,value_bigint,value_double_list) VALUES

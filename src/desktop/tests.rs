@@ -3523,7 +3523,7 @@ fn library_details_links_this_library_to_a_shared_library_after_confirming() {
     for expected in [
         format!("This library becomes a copy of {address}. You can't undo this."),
         "Send this library's logs and edits".into(),
-        "Only works while the shared library is empty.".into(),
+        "Matching robots share logs. Identical files are stored once.".into(),
         "Delete this library's logs, edits and query history, then copy the shared library".into(),
     ] {
         assert!(text.contains(&expected), "{expected} missing from {text}");

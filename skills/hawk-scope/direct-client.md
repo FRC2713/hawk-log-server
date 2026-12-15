@@ -21,7 +21,7 @@ python C:\work\skills\hawk-scope\scripts\read_native.py --library C:\data\prepar
 The script disables automatic extension install/loading, loads explicit local
 extensions and attaches `ducklake:sqlite:<existing catalog.sqlite>` as `analysis`
 with `DATA_PATH '<existing data>'`, `AUTOMATIC_MIGRATION false`, and `READ_ONLY`.
-It preflights metadata 17, payload layout 1, public contract/generator 4. Unsupported
+It preflights metadata 18, payload layout 1, public contract/generator 4. Unsupported
 versions fail without migration or registration. Archive 6 is the supported app
 restore format; native clients do not restore archives.
 

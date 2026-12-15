@@ -295,7 +295,7 @@ fn ordinary_readers_exact_rows_types_aliases_and_rollback() {
             "first_reader",
             "SELECT contract_version,generator_version,metadata_version FROM discovery.contract"
         )["rows"],
-        json!([[4, 4, 17]])
+        json!([[4, 4, 18]])
     );
     assert_eq!(
         external(

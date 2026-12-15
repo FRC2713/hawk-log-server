@@ -3,7 +3,35 @@ use duckdb::{Connection, params};
 use locking::Lock;
 
 /// Library metadata version. Libraries in another version are recreated and reimported.
-pub(crate) const SCHEMA_VERSION: i64 = 17;
+pub(crate) const SCHEMA_VERSION: i64 = 18;
+
+/// One immutable file, shared by every source assignment of the same content.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Original {
+    pub sha256: String,
+    pub byte_length: i64,
+    pub path: String,
+}
+
+impl Original {
+    pub(crate) fn checked_path(&self) -> Result<&str> {
+        let id = import::file_id(&self.sha256);
+        if self.sha256.len() != 64
+            || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.byte_length < 0
+            || (self.path != format!("originals/{id}.wpilog")
+                && self.path != format!("originals/{id}.hoot"))
+        {
+            return Err(Error::new(
+                "invalid_catalog",
+                "Invalid original file identity",
+            ));
+        }
+        Ok(&self.path)
+    }
+}
+
 /// The raw SQL star projection is a durable part of the catalog contract.
 pub(crate) fn validate_raw_columns(conn: &Connection) -> Result<()> {
     let invalid: i64 = conn.query_row("SELECT
@@ -414,7 +442,8 @@ impl Library {
  CREATE TABLE IF NOT EXISTS catalog.session_references (session_id VARCHAR, source_id VARCHAR, method VARCHAR, version INTEGER);
  CREATE TABLE IF NOT EXISTS catalog.alignments (session_id VARCHAR, source_id VARCHAR, session_key VARCHAR, source_key VARCHAR, start_time_us BIGINT, end_time_us BIGINT, offset_us BIGINT, method VARCHAR, residual_us BIGINT, uncertainty_us BIGINT, anchor_count BIGINT, warning VARCHAR, evidence_json VARCHAR);
  CREATE TABLE IF NOT EXISTS catalog.recordings (id VARCHAR, session_id VARCHAR, clock VARCHAR, alignment VARCHAR);
- CREATE TABLE IF NOT EXISTS catalog.sources (id VARCHAR, robot_id VARCHAR, recording_id VARCHAR, sha256 VARCHAR, byte_length BIGINT, retained_path VARCHAR, original_path VARCHAR, decoder VARCHAR, format_version INTEGER, revision BIGINT, modified_sequence BIGINT, publication_token VARCHAR, observations BIGINT);
+ CREATE TABLE IF NOT EXISTS catalog.files (sha256 VARCHAR, byte_length BIGINT, retained_path VARCHAR);
+ CREATE TABLE IF NOT EXISTS catalog.sources (id VARCHAR, robot_id VARCHAR, recording_id VARCHAR, sha256 VARCHAR, original_path VARCHAR, decoder VARCHAR, format_version INTEGER, revision BIGINT, modified_sequence BIGINT, publication_token VARCHAR, observations BIGINT);
  CREATE TABLE IF NOT EXISTS catalog.fields (id VARCHAR, robot_id VARCHAR, source_id VARCHAR, entry_id BIGINT, lifecycle BIGINT, name VARCHAR, declared_type VARCHAR, column_name VARCHAR, metadata VARCHAR);
  CREATE TABLE IF NOT EXISTS catalog.signals (id VARCHAR, robot_id VARCHAR, name VARCHAR, revision BIGINT);
  CREATE TABLE IF NOT EXISTS catalog.signal_fields (signal_id VARCHAR, field_id VARCHAR);
@@ -469,7 +498,7 @@ impl Library {
         {
             return Err(Error::new(
                 "invalid_arguments",
-                "Robot requires a name, season (1900–9999), and optional positive team",
+                "Robot requires a name, season (1900â€“9999), and optional positive team",
             ));
         }
         if robot.is_empty() || !robot.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -551,7 +580,7 @@ impl Library {
         if name.is_empty() || name.chars().count() > 256 || name.chars().any(char::is_control) {
             return Err(Error::new(
                 "invalid_arguments",
-                "Practice name must contain 1–256 characters without control characters",
+                "Practice name must contain 1â€“256 characters without control characters",
             ));
         }
         let tags = normalize_tags(tags)?;
@@ -786,6 +815,7 @@ impl Library {
             "robots",
             "sessions",
             "recordings",
+            "files",
             "sources",
             "fields",
             "signals",
@@ -797,7 +827,7 @@ impl Library {
         {
             return Err(Error::new(
                 "invalid_arguments",
-                "Expected robots, sessions, recordings, sources, fields, or source_provenance",
+                "Expected robots, sessions, recordings, files, sources, fields, or source_provenance",
             ));
         }
         let snapshot = self.snapshot(c)?;
@@ -836,11 +866,19 @@ impl Library {
                 .unwrap_or_default();
             return snapshot.execute(&format!("SELECT a.*,s.robot_id,ref.source_id AS reference_source_id FROM catalog.alignments a JOIN catalog.sources s ON s.id=a.source_id LEFT JOIN catalog.session_references ref ON ref.session_id=a.session_id{filter}"),query::Limits::default(),c);
         }
+        if kind == "files" {
+            let filter = robot.map(|id|format!(" WHERE EXISTS (SELECT 1 FROM catalog.sources s WHERE s.sha256=f.sha256 AND s.robot_id={})",literal(id))).unwrap_or_default();
+            return snapshot.execute(
+                &format!("SELECT f.* FROM catalog.files f{filter} ORDER BY sha256"),
+                query::Limits::default(),
+                c,
+            );
+        }
         if kind == "sources" {
             let filter = robot
                 .map(|id| format!(" WHERE s.robot_id={}", literal(id)))
                 .unwrap_or_default();
-            return snapshot.execute(&format!("SELECT s.*, coalesce((SELECT a.method FROM catalog.alignments a WHERE a.source_id=s.id),'unknown') AS alignment,ref.method AS reference_method,ref.version AS reference_version FROM catalog.sources s JOIN catalog.recordings r ON r.id=s.recording_id LEFT JOIN catalog.session_references ref ON ref.session_id=r.session_id AND ref.source_id=s.id{filter}"), query::Limits::default(),c);
+            return snapshot.execute(&format!("SELECT s.id,s.robot_id,s.recording_id,s.sha256,f.byte_length,f.retained_path,s.* EXCLUDE(id,robot_id,recording_id,sha256), coalesce((SELECT a.method FROM catalog.alignments a WHERE a.source_id=s.id),'unknown') AS alignment,ref.method AS reference_method,ref.version AS reference_version FROM catalog.sources s JOIN catalog.files f USING(sha256) JOIN catalog.recordings r ON r.id=s.recording_id LEFT JOIN catalog.session_references ref ON ref.session_id=r.session_id AND ref.source_id=s.id{filter}"), query::Limits::default(),c);
         }
         let filter = if let Some(robot) = robot {
             if kind == "recordings" {
@@ -1101,7 +1139,7 @@ pub fn normalize_tags(tags: &[String]) -> Result<Vec<String>> {
         {
             return Err(Error::new(
                 "invalid_arguments",
-                "Tags require 1–64 characters without commas or control characters",
+                "Tags require 1â€“64 characters without commas or control characters",
             ));
         }
         normalized.push(tag);

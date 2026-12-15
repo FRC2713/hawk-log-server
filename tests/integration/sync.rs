@@ -61,6 +61,7 @@ pub(crate) fn observable(library: &Library) -> serde_json::Value {
         "session_references",
         "alignments",
         "recordings",
+        "files",
         "sources",
         "fields",
         "signals",
@@ -406,6 +407,13 @@ fn the_same_log_imported_on_two_copies_becomes_one_source() {
         rows(&shared, "SELECT count(*) FROM catalog.sources"),
         vec![vec![serde_json::json!("1")]]
     );
+    let cursor = copy.sync_status(&fixture::control()).unwrap().cursor;
+    shared.regenerate(&first, &fixture::control()).unwrap();
+    let delta = shared
+        .export_changes(cursor, &dir.path().join("regenerated"), &fixture::control())
+        .unwrap();
+    assert_eq!(delta.sources.len(), 1);
+    assert!(delta.originals.is_empty());
 }
 
 #[test]
@@ -441,6 +449,53 @@ fn a_copy_refuses_to_pull_before_pushing_and_only_copies_pull() {
             .unwrap_err()
             .code,
         "invalid_destination"
+    );
+}
+
+#[test]
+fn refused_import_keeps_the_only_original_after_linking() {
+    use hawk_scope::core::sync::{Operation, OperationOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Library::open(dir.path().join("shared")).unwrap();
+    shared.initialize(&fixture::control()).unwrap();
+    let local = Library::open(dir.path().join("local")).unwrap();
+    let robot = local
+        .create_robot("Bench", 2026, None, &fixture::control())
+        .unwrap();
+    let path = dir.path().join("bench.wpilog");
+    fixture::session_a(&path);
+    local.import(&path, &robot, &fixture::control()).unwrap();
+    let id = shared.sync_status(&fixture::control()).unwrap().library_id;
+    local
+        .link_replica(&id, "https://scope.test", true, &fixture::control())
+        .unwrap();
+    let mut retained = None;
+    for pending in local.pending_operations(&fixture::control()).unwrap() {
+        let outcome = if matches!(pending.operation, Operation::Import(_)) {
+            retained = pending.original;
+            OperationOutcome {
+                status: OperationStatus::Rejected,
+                error: None,
+            }
+        } else {
+            shared
+                .apply_operation(
+                    &pending.operation_id,
+                    &pending.operation,
+                    None,
+                    &fixture::control(),
+                )
+                .unwrap()
+        };
+        local
+            .mark_operation(&pending.operation_id, &outcome, &fixture::control())
+            .unwrap();
+    }
+    pull(&shared, &local, dir.path());
+    assert_eq!(local.sync_status(&fixture::control()).unwrap().rejected, 1);
+    assert_eq!(
+        std::fs::read(retained.unwrap()).unwrap(),
+        std::fs::read(path).unwrap()
     );
 }
 
@@ -502,7 +557,7 @@ fn a_linked_library_sends_its_whole_history_to_an_empty_shared_library() {
     local
         .knowledge_save(&note(&robot, "The battery sags"), &fixture::control())
         .unwrap();
-    // A refused import leaves an original nothing refers to after the first pull.
+    // A stray file has neither an assignment nor an outstanding conflict.
     std::fs::write(local.root.join("originals/stray.wpilog"), b"stray").unwrap();
 
     let shared_id = shared.sync_status(&fixture::control()).unwrap().library_id;

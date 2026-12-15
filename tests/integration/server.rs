@@ -156,7 +156,7 @@ fn copies_join_push_and_pull_over_http_and_agents_query_with_a_token() {
 }
 
 #[test]
-fn existing_libraries_link_by_sending_to_an_empty_shared_library_or_deleting_their_data() {
+fn link_checks_file_ownership_before_sending_or_deleting_local_edits() {
     let dir = tempfile::tempdir().unwrap();
     let shared = Library::open(dir.path().join("shared")).unwrap();
     shared.initialize(&fixture::control()).unwrap();
@@ -183,7 +183,7 @@ fn existing_libraries_link_by_sending_to_an_empty_shared_library_or_deleting_the
     assert_eq!((outcome.push.applied, outcome.push.rejected), (3, 0));
     assert_eq!(observable(&shared), observable(&first));
 
-    // The shared library now has data: sending is refused and nothing changes.
+    // Identical bytes under different robots require review before either side changes.
     let second = standalone("Second", "b.wpilog");
     let before = observable(&second);
     assert_eq!(
@@ -191,7 +191,7 @@ fn existing_libraries_link_by_sending_to_an_empty_shared_library_or_deleting_the
             .link(&second, true, &fixture::control())
             .unwrap_err()
             .code,
-        "shared_library_not_empty"
+        "merge_conflict"
     );
     let status = second.sync_status(&fixture::control()).unwrap();
     assert!(!status.copy);
@@ -210,6 +210,145 @@ fn existing_libraries_link_by_sending_to_an_empty_shared_library_or_deleting_the
             .count(),
         1,
         "only the shared library's log is kept"
+    );
+    server.stop().unwrap();
+}
+
+#[test]
+fn merge_populated_libraries_by_robot_and_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Library::open(dir.path().join("shared")).unwrap();
+    let robot = shared
+        .create_robot("Hawk Team", 2026, Some(2713), &fixture::control())
+        .unwrap();
+    let miami = dir.path().join("miami.wpilog");
+    let orlando = dir.path().join("orlando.wpilog");
+    for (path, event) in [(&miami, "Miami"), (&orlando, "Orlando")] {
+        crate::common::fixture::metadata_fixture(
+            path,
+            &[
+                (
+                    "/DriverStation/EventName",
+                    "string",
+                    event.as_bytes().to_vec(),
+                ),
+                ("/FMSInfo/MatchNumber", "int64", 5i64.to_le_bytes().to_vec()),
+                ("/FMSInfo/MatchType", "int64", 2i64.to_le_bytes().to_vec()),
+            ],
+        );
+    }
+    let miami_source = shared.import(&miami, &robot, &fixture::control()).unwrap();
+    let map_number = |library: &Library, robot: &str, source: &str| {
+        let field = fixture::declaration(library, source, "/FMSInfo/MatchNumber");
+        library
+            .create_signal(
+                robot,
+                &hawk_scope::core::mappings::SignalInput {
+                    name: "MatchIndex".into(),
+                    field_ids: vec![field],
+                    aliases: vec![],
+                },
+                &fixture::control(),
+            )
+            .unwrap();
+    };
+    map_number(&shared, &robot, &miami_source.source_id);
+    let (server, token) = serve(dir.path(), &shared);
+    let remote = Remote::new(&format!("http://{}", server.address), &token).unwrap();
+
+    // The two robots have no files in common and independent identities.
+    let local = Library::open(dir.path().join("local")).unwrap();
+    let local_robot = local
+        .create_robot("hawk   TEAM", 2026, Some(2713), &fixture::control())
+        .unwrap();
+    let original = local
+        .import(&orlando, &local_robot, &fixture::control())
+        .unwrap();
+    map_number(&local, &local_robot, &original.source_id);
+    let saved = local
+        .knowledge_save(&note(&local_robot, "Voltage"), &fixture::control())
+        .unwrap();
+    let result = remote.link(&local, true, &fixture::control()).unwrap();
+    assert_eq!(
+        (
+            result.push.applied,
+            result.push.conflicts,
+            result.push.rejected
+        ),
+        (2, 0, 0)
+    );
+    assert_eq!(observable(&local), observable(&shared));
+    assert_eq!(local.signals(&robot, &fixture::control()).unwrap().len(), 1);
+    assert_eq!(
+        local
+            .discover("robots", None, &fixture::control())
+            .unwrap()
+            .rows
+            .len(),
+        1
+    );
+    assert_eq!(
+        local
+            .discover("sessions", Some(&robot), &fixture::control())
+            .unwrap()
+            .rows
+            .len(),
+        2
+    );
+    assert_eq!(
+        local
+            .discover("files", Some(&robot), &fixture::control())
+            .unwrap()
+            .rows
+            .len(),
+        2
+    );
+    let sources = local
+        .discover("sources", Some(&robot), &fixture::control())
+        .unwrap();
+    assert!(sources.rows.iter().any(|row| row[0] == original.source_id));
+    assert_eq!(
+        shared
+            .knowledge_get(&saved.id, &fixture::control())
+            .unwrap()
+            .input
+            .scope,
+        hawk_scope::core::knowledge::Scope::Robot {
+            robot_id: robot.clone()
+        }
+    );
+
+    // A renamed copy of the same bytes requires neither upload nor replay.
+    let duplicate = Library::open(dir.path().join("duplicate")).unwrap();
+    let other = duplicate
+        .create_robot("Hawk Team", 2026, Some(2713), &fixture::control())
+        .unwrap();
+    let renamed = dir.path().join("q5.wpilog");
+    std::fs::copy(&orlando, &renamed).unwrap();
+    assert_eq!(
+        duplicate
+            .import(&renamed, &other, &fixture::control())
+            .unwrap()
+            .source_id,
+        original.source_id
+    );
+    let before = observable(&shared);
+    let result = remote.link(&duplicate, true, &fixture::control()).unwrap();
+    assert_eq!(
+        (
+            result.push.applied,
+            result.push.conflicts,
+            result.push.rejected
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(observable(&duplicate), before);
+    assert_eq!(observable(&shared), before);
+    assert_eq!(
+        std::fs::read_dir(duplicate.root.join("originals"))
+            .unwrap()
+            .count(),
+        2
     );
     server.stop().unwrap();
 }

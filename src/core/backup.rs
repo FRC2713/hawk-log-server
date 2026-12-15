@@ -333,26 +333,27 @@ pub(super) fn runtime(conn: &duckdb::Connection) -> Result<String> {
     serde_json::to_string(&(version, sqlite, extensions)).map_err(invalid)
 }
 fn originals(conn: &duckdb::Connection) -> Result<Vec<FileEntry>> {
-    let entries=conn.prepare("SELECT id,retained_path,byte_length,sha256 FROM lake.catalog.sources ORDER BY retained_path")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-    let mut seen = BTreeSet::new();
+    let invalid_binding:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM lake.catalog.sources s ANTI JOIN lake.catalog.files f USING(sha256)) OR EXISTS(SELECT 1 FROM lake.catalog.files GROUP BY sha256 HAVING count(*)>1)",[],|r|r.get(0))?;
+    if invalid_binding {
+        return Err(invalid("Missing or duplicate file identity"));
+    }
+    let mut statement = conn.prepare(
+        "SELECT retained_path,byte_length,sha256 FROM lake.catalog.files ORDER BY retained_path",
+    )?;
     let mut out = Vec::new();
-    for (id, path, bytes, sha256) in entries {
-        if id.len() != 32
-            || !id.bytes().all(|b| b.is_ascii_hexdigit())
-            || ![
-                format!("originals/{id}.wpilog"),
-                format!("originals/{id}.hoot"),
-            ]
-            .contains(&path)
-            || bytes < 0
-            || !seen.insert(path.clone())
-        {
-            return Err(invalid("Invalid retained source binding"));
-        }
+    for row in statement.query_map([], |r| {
+        Ok(storage::Original {
+            path: r.get(0)?,
+            byte_length: r.get(1)?,
+            sha256: r.get(2)?,
+        })
+    })? {
+        let original = row?;
+        original.checked_path().map_err(invalid)?;
         out.push(FileEntry {
-            path,
-            bytes: bytes as u64,
-            sha256,
+            path: original.path,
+            bytes: original.byte_length as u64,
+            sha256: original.sha256,
         });
     }
     Ok(out)
