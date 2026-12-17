@@ -7,6 +7,19 @@ belong in tests, not here.
 
 ## Sharing and agent access
 
+- **2026-12-16: The suite deploys the Linode's end of the WireGuard link.** Its
+  `hawk-scope-link` container listens on UDP 51820 and forwards only TCP 8750 to
+  `10.88.0.2`. It runs the third-party `procustodibus/wireguard` image, pinned by
+  digest, with a config the suite's Deploy writes from one secret and one
+  variable. Here, `hawk-scope-link` makes both ends' keys, writes
+  the config, dials `scope.<domain>` and prints the two values. Why: the Linode
+  needs no WireGuard install or sudo, since the suite's deploy user runs only
+  Docker, and changing keys or the Linode's address is a settings change and a
+  Deploy. A prebuilt image means no image to build and pin before the first
+  Deploy; its `wg-quick` is upstream's, and it runs with only `NET_ADMIN` inside
+  its own network namespace. Rejected: putting the Linode on the personal
+  tailnet, which is simpler but joins a public server to it; building our own
+  image, which added a workflow and a manual pin for six lines of setup.
 - **2026-12-15: Link populated libraries by file content.** A file's SHA-256
   identifies the original across computers. Assignments carry robot, recording
   and import provenance. Team, season and normalized name identify a robot

@@ -45,11 +45,13 @@ record the reasons in [decisions](decisions.md).
    5. **Desktop sync status.** Built: a Sync button for copies with waiting and
       to-review counts, progress with actual counts, sign-in, and conflicts and refused
       edits listed with Dismiss (also `sync problems` and `sync dismiss`).
-   6. **Deploy.** Packaged: each push to main publishes the server as a GitHub
-      release that the container installs with `hawk-scope-update`, and `deploy/`
-      holds the install and update scripts, systemd units and a nightly R2 backup; the server checks the suite's signed session. Still to do: the Proxmox
-      container, the WireGuard link, R2, the `scope.` site in hawk_suite, and the
-      real claude.ai connector test.
+   6. **Deploy.** Running in the Proxmox container: each push to main publishes
+      the server as a GitHub release that the container installs with
+      `hawk-scope-update`, and `deploy/` holds the install, update and link
+      scripts, systemd units and a nightly R2 backup. Built: the suite's
+      `hawk-scope-link` container, with `hawk-scope-link` here, for the WireGuard
+      link and the `scope.` site. Still to do: run the link, R2, and the real
+      claude.ai connector test.
 
    Still open: who may create robots; whether replicas pull Parquet when re-importing
    is too slow (measure 10 GB first); and how Slack users map to roles.

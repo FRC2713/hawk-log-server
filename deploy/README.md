@@ -1,13 +1,13 @@
 # Running the Hawk Scope server
 
 The team's shared library runs in a Proxmox LXC at home. Caddy on the suite's
-Linode serves it at `https://scope.<domain>` and reaches the container over a
-WireGuard link that the container dials out to, so nothing at home is opened to
-the internet. Nightly backups go to Cloudflare R2.
+Linode serves it at `https://scope.<domain>` through the suite's
+`hawk-scope-link` container, the Linode's end of a WireGuard tunnel that this
+container dials out to, so nothing at home is opened to the internet. Nightly
+backups go to Cloudflare R2.
 
 ```
-Internet ─▶ Linode: Caddy (Docker) ─▶ WireGuard 10.88.0.1 ─▶ 10.88.0.2 LXC: hawk-scope serve :8750
-Your desktop ─▶ your own tailnet (unchanged) ─▶ Proxmox host ─▶ pct enter <id>
+Internet ─▶ Linode: Caddy ─▶ hawk-scope-link 10.88.0.1 ◀─ WireGuard, dialed from home ─ 10.88.0.2 LXC: hawk-scope serve :8750
 ```
 
 Everything here runs once, by hand, except upgrades and the nightly backup.
@@ -28,71 +28,7 @@ Inside the container:
 apt update && apt install -y curl rclone python3 ca-certificates wireguard-tools iptables openssh-server
 ```
 
-## 2. The WireGuard link
-
-The container connects out to the Linode and keeps the link open, so your home
-router needs no port forwarding. The link carries only the two addresses
-`10.88.0.1` (Linode) and `10.88.0.2` (container), and the container accepts only
-port 8750, for Caddy, over it. Your personal tailnet isn't involved.
-
-1. On both machines, make a key pair:
-   ```sh
-   umask 077; wg genkey | tee /etc/wireguard/private.key | wg pubkey
-   ```
-   The printed line is that machine's public key.
-2. On the Linode host (not in a container), install `wireguard-tools` and write
-   `/etc/wireguard/wg0.conf`:
-   ```ini
-   [Interface]
-   Address = 10.88.0.1/32
-   ListenPort = 51820
-   PostUp = wg set %i private-key /etc/wireguard/private.key
-
-   [Peer]
-   # Hawk Scope container
-   PublicKey = <container public key>
-   AllowedIPs = 10.88.0.2/32
-   ```
-   Allow UDP 51820 in, both in the Linode Cloud Firewall (if you use one) and in
-   the host's firewall.
-3. In the container, write `/etc/wireguard/wg0.conf`:
-   ```ini
-   [Interface]
-   Address = 10.88.0.2/32
-   PostUp = wg set %i private-key /etc/wireguard/private.key
-   # The Linode may reach the server, and nothing else here.
-   PostUp = iptables -A INPUT -i %i -p tcp --dport 8750 -j ACCEPT
-   PostUp = iptables -A INPUT -i %i -j DROP
-   PostDown = iptables -D INPUT -i %i -p tcp --dport 8750 -j ACCEPT
-   PostDown = iptables -D INPUT -i %i -j DROP
-
-   [Peer]
-   # Linode
-   PublicKey = <Linode public key>
-   Endpoint = <Linode public IP>:51820
-   AllowedIPs = 10.88.0.1/32
-   PersistentKeepalive = 25
-   ```
-4. On both: `systemctl enable --now wg-quick@wg0`.
-
-Check: `wg show` on either side shows a recent handshake. Once the server is
-running (step 5), `curl http://10.88.0.2:8750/health` from the Linode answers.
-
-Docker containers on the Linode, Caddy among them, reach `10.88.0.2` through the
-host with no extra setup.
-
-If `wg-quick` fails in the container with "Operation not supported", the
-unprivileged container can't create a kernel WireGuard interface. Use the
-userspace one instead: `apt install wireguard-go`, and give the container the TUN
-device by adding to `/etc/pve/lxc/<id>.conf` on the Proxmox host, then restarting
-it:
-
-```
-lxc.cgroup2.devices.allow: c 10:200 rwm
-lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
-```
-
-## 3. Install
+## 2. Install
 
 Each push to main here builds and tests the server and publishes it as a GitHub
 release named `server-<commit>`. The container downloads and installs releases
@@ -114,7 +50,7 @@ the server; finish the next two steps first.
 `install.sh` also works by hand with an archive and its `SHA256SUMS`, for a
 machine that can't reach GitHub.
 
-## 4. Settings
+## 3. Settings
 
 Edit `/etc/hawk-scope/serve.env`:
 
@@ -132,7 +68,7 @@ token page and the sign-in page, and bearer tokens everywhere else, so a request
 that skips Caddy can't claim to be anyone. To close it anyway, block port 8750 on
 the container's network device in its Proxmox firewall.
 
-## 5. The library
+## 4. The library
 
 Start from your existing library: back it up on your computer, copy the backup
 folder into the container, and restore it:
@@ -156,40 +92,44 @@ library** in the desktop app's Library details, or `hawk-scope --library <folder
 sync join --remote https://scope.<domain>`. Everyone after that joins from an empty
 folder, or links with `--delete-local`.
 
-## 6. Caddy
+## 5. The link to the suite
 
-Caddy on the Linode needs a `scope.<domain>` site. `/tokens` and
-`/oauth/authorize` go through the suite sign-in, so people without a session are
-sent to sign in; everything else passes straight through with its
-`Authorization` header, since the server checks bearer tokens itself:
+Caddy reaches the server over WireGuard. The suite runs the Linode's end in its
+`hawk-scope-link` container and deploys it like its other services; this
+container dials out to it and keeps the link open, so your home router needs no
+port forwarding. The link carries only `10.88.0.1` (Linode) and `10.88.0.2`
+(here), and accepts only port 8750 from the Linode. Your personal tailnet isn't
+involved.
 
-```
-scope.__DOMAIN__ {
-    route {
-        import clear-suite-identity
-        @signIn path /tokens /oauth/authorize
-        route @signIn {
-            authorize with suite
-            reverse_proxy 10.88.0.2:8750
-        }
-        @api path /v1/* /mcp /oauth/token /oauth/register /.well-known/* /health
-        handle @api {
-            reverse_proxy 10.88.0.2:8750
-        }
-        respond "Page not found." 404
-    }
-}
-```
+1. Point a `scope` DNS record at the Linode, directly rather than through a
+   proxy, since WireGuard uses UDP. `HAWK_SCOPE_PUBLIC_URL` must already name it
+   (step 3).
+2. Run:
+   ```sh
+   sudo hawk-scope-link
+   ```
+   It makes both ends' keys, writes `/etc/wireguard/hawk-scope.conf`, starts
+   `wg-quick@hawk-scope` and prints two values.
+3. Add them in the suite's GitHub repository under Settings > Secrets and
+   variables > Actions: the secret `HAWK_SCOPE_WG_PRIVATE_KEY` and the variable
+   `HAWK_SCOPE_WG_PEER`. The secret is printed once and not kept here.
+4. If the Linode has a Cloud Firewall, allow UDP 51820 in.
+5. Run the suite's Deploy. It adds the link and the `scope.<domain>` site.
 
-hawk_suite's `config/authentication/Caddyfile.template` holds this site and
-renders it when the suite's Actions variable `HAWK_SCOPE_ADDRESS` is set to
-`10.88.0.2`. Add a `scope` A record pointing at the Linode, then run the suite's
-Deploy.
+Check: `sudo hawk-scope-link` again reports a recent handshake,
+`https://scope.<domain>/health` answers, and `https://scope.<domain>/tokens` asks
+you to sign in with Slack, then lists your tokens.
 
-Check: `https://scope.<domain>/health` answers, and `https://scope.<domain>/tokens`
-asks you to sign in with Slack, then lists your tokens.
+`/tokens` and `/oauth/authorize` go through the suite sign-in, so people without
+a session are sent to sign in. `/health`, `/v1/*`, `/mcp`, `/oauth/token`,
+`/oauth/register` and `/.well-known/*` pass straight through with their
+`Authorization` header, since the server checks bearer tokens itself. Everything
+else is 404.
 
-## 7. Backups
+To replace the keys, run `sudo hawk-scope-link --new-keys`, update both values
+in the suite and run its Deploy.
+
+## 6. Backups
 
 1. Create an R2 bucket, `hawk-scope-backups`, and an R2 API token limited to it
    with Object Read & Write.
@@ -264,8 +204,13 @@ instead.
 
 - `journalctl -u hawk-scope -n 100` shows why the server stopped.
 - `status=226/NAMESPACE`: systemd's sandboxing needs nesting on the container.
-- Caddy can't reach the server: run `wg show` in the container. No recent
-  handshake means the Linode's UDP 51820 is blocked or a key or endpoint is wrong.
-  With a handshake, try `curl http://10.88.0.2:8750/health` from the Linode.
+- `scope.<domain>` answers 503: run `sudo hawk-scope-link`. Without a recent
+  handshake, the Linode's UDP 51820 is blocked, `scope.<domain>` doesn't point
+  at the Linode, or the suite's two values don't match this server's; on the
+  Linode, `docker logs hawk-suite-hawk-scope-link-1` shows whether its end
+  started. With a handshake, check the server is running here.
+- `hawk-scope-link` says the link didn't start with "Operation not supported":
+  the Proxmox host hasn't loaded WireGuard. Run `modprobe wireguard` on the host,
+  add `wireguard` to its `/etc/modules`, and run `hawk-scope-link` again.
 - `/tokens` says you aren't signed in: check the issuer (with its trailing slash),
   the team ID and the public key match the suite gateway.

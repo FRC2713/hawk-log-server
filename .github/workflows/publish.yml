@@ -75,7 +75,7 @@ jobs:
           curl -fsS http://127.0.0.1:8750/health | grep -q "\"revision\":\"$GITHUB_SHA\""
           kill -TERM "$server"
           wait "$server"
-          sh -n "dist/$NAME/deploy/install.sh" "dist/$NAME/deploy/backup.sh" "dist/$NAME/deploy/update.sh"
+          for script in "dist/$NAME"/deploy/*.sh; do sh -n "$script"; done
       - name: Release
         if: github.ref == 'refs/heads/main'
         env:

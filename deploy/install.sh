@@ -64,6 +64,7 @@ done
 ln -sfn "releases/$version" "$prefix/current"
 install -m 644 "$prefix/current/deploy/systemd/"* /etc/systemd/system/
 install -m 755 "$prefix/current/deploy/update.sh" /usr/local/sbin/hawk-scope-update
+install -m 755 "$prefix/current/deploy/link.sh" /usr/local/sbin/hawk-scope-link
 systemctl daemon-reload
 
 if systemctl is-enabled --quiet hawk-scope.service 2>/dev/null; then
