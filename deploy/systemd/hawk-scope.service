@@ -1,19 +1,19 @@
 [Unit]
 Description=Hawk Scope shared library
 Documentation=file:///opt/hawk-scope/current/deploy/README.md
-Wants=network-online.target
-After=network-online.target
+Requires=wg-quick@hawk-scope.service
+After=wg-quick@hawk-scope.service
 
 [Service]
 User=hawk-scope
 Group=hawk-scope
 EnvironmentFile=/etc/hawk-scope/serve.env
-ExecStart=/opt/hawk-scope/current/hawk-scope serve
+ExecStart=/opt/hawk-scope/current/hawk-log-server --data ${HAWK_SCOPE_DATA} --bind 10.88.0.2 --port 8750
 Restart=on-failure
 RestartSec=5
-# SIGTERM cancels running work through the same path as Ctrl+C.
+# Allow active requests to drain on SIGTERM.
 TimeoutStopSec=60
-# Two query slots at up to 2 GB each, plus imports and the server itself.
+# Bound the whole process, including imports and all query workers.
 MemoryMax=6G
 LimitNOFILE=65536
 UMask=0027

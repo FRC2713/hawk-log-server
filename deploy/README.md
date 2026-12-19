@@ -7,7 +7,7 @@ container dials out to, so nothing at home is opened to the internet. Nightly
 backups go to Cloudflare R2.
 
 ```
-Internet ─▶ Linode: Caddy ─▶ hawk-scope-link 10.88.0.1 ◀─ WireGuard, dialed from home ─ 10.88.0.2 LXC: hawk-scope serve :8750
+Internet ─▶ Linode: Caddy ─▶ hawk-scope-link 10.88.0.1 ◀─ WireGuard, dialed from home ─ 10.88.0.2 LXC: hawk-log-server :8750
 ```
 
 Everything here runs once, by hand, except upgrades and the nightly backup.
@@ -45,7 +45,7 @@ sudo sh /tmp/hawk-scope-update && rm /tmp/hawk-scope-update
 It checks the archive against the release's `SHA256SUMS` and runs the archive's
 `install.sh`. The first install creates the `hawk-scope` user, `/var/lib/hawk-scope`,
 and `/etc/hawk-scope/serve.env` and `backup.env` from the examples. It doesn't start
-the server; finish the next two steps first.
+the server; finish the settings and WireGuard setup first.
 
 `install.sh` also works by hand with an archive and its `SHA256SUMS`, for a
 machine that can't reach GitHub.
@@ -61,38 +61,12 @@ Edit `/etc/hawk-scope/serve.env`:
   suite's `HAWK_AUTH_PUBLIC_KEY_BASE64` into it (`base64 -d`), mode 644. It's the
   public half only.
 
-The server listens on every address at port 8750, so it doesn't depend on
-WireGuard starting first. Machines on your home network can reach it too. That's
-harmless: the server checks the suite's signed session cookie itself on the
-token page and the sign-in page, and bearer tokens everywhere else, so a request
-that skips Caddy can't claim to be anyone. To close it anyway, block port 8750 on
-the container's network device in its Proxmox firewall.
+Use `HAWK_SCOPE_DATA=/var/lib/hawk-scope/logs` for a fresh library. The native
+server creates the directory. To replace a desktop sync deployment, leave its
+library intact, add the new setting, and import the original log files into
+the new library. Desktop backups and sync clients use a different format.
 
-## 4. The library
-
-Start from your existing library: back it up on your computer, copy the backup
-folder into the container, and restore it:
-
-```sh
-hawk-scope --library <your library> backup --destination hawk-scope-backup   # on your computer
-sudo -u hawk-scope /opt/hawk-scope/current/hawk-scope \
-  --library /var/lib/hawk-scope/library restore --backup /path/to/hawk-scope-backup
-```
-
-Then start it and check it answers:
-
-```sh
-systemctl enable --now hawk-scope
-curl http://127.0.0.1:8750/health
-```
-
-The server starts with an empty library. Your computer's library stays separate
-until you link it. To send its logs and edits to the empty server, use **Shared
-library** in the desktop app's Library details, or `hawk-scope --library <folder>
-sync join --remote https://scope.<domain>`. Everyone after that joins from an empty
-folder, or links with `--delete-local`.
-
-## 5. The link to the suite
+## 4. Connect the suite
 
 Caddy reaches the server over WireGuard. The suite runs the Linode's end in its
 `hawk-scope-link` container and deploys it like its other services; this
@@ -116,15 +90,30 @@ involved.
 4. If the Linode has a Cloud Firewall, allow UDP 51820 in.
 5. Run the suite's Deploy. It adds the link and the `scope.<domain>` site.
 
-Check: `sudo hawk-scope-link` again reports a recent handshake,
-`https://scope.<domain>/health` answers, and `https://scope.<domain>/tokens` asks
-you to sign in with Slack, then lists your tokens.
+## 5. Start the server
 
-`/tokens` and `/oauth/authorize` go through the suite sign-in, so people without
-a session are sent to sign in. `/health`, `/v1/*`, `/mcp`, `/oauth/token`,
-`/oauth/register` and `/.well-known/*` pass straight through with their
-`Authorization` header, since the server checks bearer tokens itself. Everything
-else is 404.
+```sh
+sudo systemctl enable --now hawk-scope
+curl -fsS http://10.88.0.2:8750/health
+```
+
+The service requires `wg-quick@hawk-scope`. It binds the WireGuard address
+only, using `hawk-log-server --data <directory> --bind 10.88.0.2 --port 8750`.
+The default laptop listener stays on loopback. Quack stays local if enabled.
+
+Run `sudo hawk-scope-link` again to check the handshake. Open
+`https://scope.<domain>/` and sign in with Slack. Try **Import logs**, then
+check **Library** and **SQL**. **Tokens** creates a personal token for an
+event laptop. Set `HAWK_CLOUD_URL=https://scope.<domain>` and `HAWK_CLOUD_TOKEN`
+on the laptop, then start its native server to send recordings. See the
+[native server guide](../docs/native-server.md) for the upload flow.
+
+Caddy requires a Suite session for the console, its assets, `/tokens` and
+`/oauth/authorize`. The same-origin browser API checks both the signed session
+and Origin. When a caller supplies Authorization, the gateway removes cookies
+on API requests. Transfers into the server (`/manifest` and `/receive`),
+`/align` and `/mcp` require tokens. Health and OAuth discovery remain available
+without a session. Unlisted routes return 404.
 
 To replace the keys, run `sudo hawk-scope-link --new-keys`, update both values
 in the suite and run its Deploy.
@@ -143,37 +132,40 @@ in the suite and run its Deploy.
    systemctl enable --now hawk-scope-backup.timer
    ```
 
-Each night's snapshot holds the catalog tables; log files are uploaded once and
-shared by every snapshot. R2 deletes snapshots after 30 days. That happens even
-when backups have stopped, so check `systemctl --failed`, where a failed backup
-shows, well within a month. Backups aren't encrypted beyond R2's own encryption
-at rest.
+The backup unit stops the writer while `--backup-to` verifies and copies
+the originals and writes a metadata manifest. It restarts the service before
+uploading to R2, including after a failed snapshot if the server was running.
+Expect a brief outage during the local copy. Snapshot and upload run as
+`hawk-scope`. Each snapshot shares immutable originals with earlier snapshots.
+R2 expires manifests after 30 days, so check `systemctl --failed` regularly.
 
-While a backup copies, the library's write lock is held, so an upload arriving
-then reports busy and the copy retries on its next sync.
+The backup excludes decoded tables, personal credentials, OAuth grants and
+transfer receipts. A restore decodes the originals again. Reissue personal
+tokens and reconnect clients after switching directories. Protect the bucket
+as private team data.
 
 ### Restoring
 
 Load the settings, download the newest snapshot that has a `COMPLETE` file plus
 the originals, and restore into a new folder. The restore checks every file's
-SHA-256 and every table's row count, and ignores originals the snapshot doesn't
+SHA-256, and ignores originals the snapshot doesn't
 list.
 
 ```sh
 set -a; . /etc/hawk-scope/serve.env; . /etc/hawk-scope/backup.env; set +a
 rclone lsf r2:hawk-scope-backups/snapshots                   # pick the newest <stamp>
 rclone lsf r2:hawk-scope-backups/snapshots/<stamp>/COMPLETE  # must exist
-mkdir -p /var/lib/hawk-scope/restore
+mkdir -p /var/lib/hawk-scope/restore/backup/originals
 rclone copy r2:hawk-scope-backups/snapshots/<stamp> /var/lib/hawk-scope/restore/backup --exclude COMPLETE
 rclone copy r2:hawk-scope-backups/originals /var/lib/hawk-scope/restore/backup/originals
 chown -R hawk-scope:hawk-scope /var/lib/hawk-scope/restore
-sudo -u hawk-scope /opt/hawk-scope/current/hawk-scope \
-  --library /var/lib/hawk-scope/library-restored restore --backup /var/lib/hawk-scope/restore/backup
+sudo -u hawk-scope /opt/hawk-scope/current/hawk-log-server \
+  --data /var/lib/hawk-scope/logs-restored --restore-from /var/lib/hawk-scope/restore/backup
 ```
 
-To use it, stop the server, point `HAWK_SCOPE_LIBRARY` in `serve.env` at
-`library-restored`, and start it again. Copies that synced after the snapshot
-keep their edits waiting and send them on their next sync.
+To switch, stop the server, point `HAWK_SCOPE_DATA` in `serve.env` at
+`/var/lib/hawk-scope/logs-restored` and start the server. Keep the original
+directory until you verify the rebuilt library.
 
 Try this once after the first backup, into a scratch folder, to know it works.
 

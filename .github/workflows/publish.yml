@@ -8,10 +8,11 @@ name: Publish
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -22,6 +23,9 @@ jobs:
     # Ubuntu 22.04 or later. Keep a standard runner: they're free for public
     # repositories, larger runners aren't.
     runs-on: ubuntu-22.04
+    outputs:
+      archive: ${{ steps.name.outputs.archive }}
+      tag: ${{ steps.name.outputs.tag }}
     env:
       HAWK_SCOPE_REVISION: ${{ github.sha }}
     steps:
@@ -32,7 +36,7 @@ jobs:
       - name: Native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev
+          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev rclone
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
@@ -42,14 +46,19 @@ jobs:
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
           echo "archive=hawk-scope-server-$version-${GITHUB_SHA::12}-linux-amd64" >> "$GITHUB_OUTPUT"
           echo "tag=server-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      # Shared library tests also cover the desktop backend. Its extensions
+      # are test inputs only and are excluded from the native server archive.
       - run: python scripts/package_runtime.py
       - name: Server tests
-        run: cargo test --locked --no-default-features --features server --lib
+        run: |
+          cargo test --release --locked --no-default-features --features native-server --lib -- --test-threads=2
+          cargo test --release --locked --no-default-features --features native-server --bin hawk-log-server -- --test-threads=2
+          node --test tests/import_preview.test.mjs
       - name: Build
-        run: cargo build --release --locked --no-default-features --features server
+        run: cargo build --release --locked --no-default-features --features native-server --bin hawk-log-server
       - name: Check the glibc it needs
         run: |
-          needed=$(objdump -T target/release/hawk-scope | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          needed=$(objdump -T target/release/hawk-log-server | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
           echo "Needs $needed"
           [ "$(printf '%s\nGLIBC_2.35\n' "$needed" | sort -V | tail -n 1)" = GLIBC_2.35 ]
       - name: Package
@@ -59,29 +68,42 @@ jobs:
           # Packaging reads `cargo metadata --offline`, which needs every locked
           # crate, including the desktop ones the server build skipped.
           cargo fetch --locked
-          python scripts/package_application.py --binary target/release/hawk-scope --output "dist/$NAME" --include-deploy
+          python scripts/package_application.py --binary target/release/hawk-log-server --output "dist/$NAME" --include-deploy
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
           cd dist && sha256sum -- "$NAME.tar.gz" > SHA256SUMS && cat SHA256SUMS
       - name: Smoke test the packaged server
         env:
           NAME: ${{ steps.name.outputs.archive }}
         run: |
-          app="$PWD/dist/$NAME/hawk-scope"
-          library="$RUNNER_TEMP/library"
-          "$app" --library "$library" --json robot create --name Smoke --season 2026 --team 2713 >/dev/null
-          HAWK_SCOPE_LIBRARY="$library" HAWK_SCOPE_LISTEN=127.0.0.1:8750 "$app" serve &
-          server=$!
-          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8750/health && break; sleep 1; done
-          curl -fsS http://127.0.0.1:8750/health | grep -q "\"revision\":\"$GITHUB_SHA\""
-          kill -TERM "$server"
-          wait "$server"
+          tar -C "$RUNNER_TEMP" -xzf "dist/$NAME.tar.gz"
+          python scripts/check_server_package.py "$RUNNER_TEMP/$NAME" --revision "$GITHUB_SHA" --check-remote
           for script in "dist/$NAME"/deploy/*.sh; do sh -n "$script"; done
-      - name: Release
+      - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main'
+        with:
+          name: server-release
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: server-linux
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-release
+          path: dist
+      - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: ${{ steps.name.outputs.archive }}
-          TAG: ${{ steps.name.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          NAME: ${{ needs.server-linux.outputs.archive }}
+          TAG: ${{ needs.server-linux.outputs.tag }}
         run: |
           gh release create "$TAG" "dist/$NAME.tar.gz" dist/SHA256SUMS \
             --target "$GITHUB_SHA" --latest --title "Server ${GITHUB_SHA::12}" \

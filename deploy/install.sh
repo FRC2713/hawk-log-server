@@ -39,7 +39,7 @@ if ! id hawk-scope >/dev/null 2>&1; then
     useradd --system --home-dir "$state" --shell /usr/sbin/nologin --user-group hawk-scope
 fi
 install -d -m 755 "$prefix" "$prefix/releases"
-install -d -o hawk-scope -g hawk-scope -m 750 "$state" "$state/server-work" "$state/backup-staging"
+install -d -o hawk-scope -g hawk-scope -m 750 "$state" "$state/backup-staging"
 install -d -o root -g hawk-scope -m 750 "$config"
 
 # Installing a release that's already here switches back to it.
@@ -49,8 +49,8 @@ if [ ! -d "$prefix/releases/$version" ]; then
     tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$prefix/releases"
     chown -R root:root "$prefix/releases/hawk-scope-server-$version-linux-amd64"
     chmod -R go-w "$prefix/releases/hawk-scope-server-$version-linux-amd64"
-    "$prefix/releases/hawk-scope-server-$version-linux-amd64/hawk-scope" --version >/dev/null ||
-        die "This hawk-scope doesn't run here. Check the machine is x86-64 Linux with glibc 2.35 or newer."
+    "$prefix/releases/hawk-scope-server-$version-linux-amd64/hawk-log-server" --version >/dev/null ||
+        die "This hawk-log-server doesn't run here. Check the machine is x86-64 Linux with glibc 2.35 or newer."
     mv "$prefix/releases/hawk-scope-server-$version-linux-amd64" "$prefix/releases/$version"
 fi
 
@@ -61,6 +61,8 @@ for file in serve.env backup.env; do
     fi
 done
 
+grep -q '^HAWK_SCOPE_DATA=/' "$config/serve.env" ||
+    die "Set HAWK_SCOPE_DATA to a new native log directory in $config/serve.env before switching releases."
 ln -sfn "releases/$version" "$prefix/current"
 install -m 644 "$prefix/current/deploy/systemd/"* /etc/systemd/system/
 install -m 755 "$prefix/current/deploy/update.sh" /usr/local/sbin/hawk-scope-update
