@@ -157,7 +157,7 @@ fn unauthorized(state: &AuthState, message: &str) -> Response {
 fn browser_api(path: &str) -> bool {
     matches!(
         path,
-        "/catalog" | "/logs" | "/metadata" | "/query" | "/build-query" | "/push"
+        "/catalog" | "/logs" | "/metadata" | "/reprocess" | "/query" | "/build-query" | "/push"
     )
 }
 

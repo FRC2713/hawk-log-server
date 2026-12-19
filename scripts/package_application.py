@@ -64,7 +64,7 @@ def main():
     shutil.copy2(binary, output / binary.name)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     guide = (ROOT / "README.md").read_text(encoding="utf-8")
-    for directory in ("src", "tests"):
+    for directory in ("src", "tests", "evals"):
         guide = guide.replace(f"]({directory}/", f"](https://github.com/FRC2713/hawk-scope/blob/{revision}/{directory}/")
     (output / "README.md").write_text(guide, encoding="utf-8")
     for path in crt_files:

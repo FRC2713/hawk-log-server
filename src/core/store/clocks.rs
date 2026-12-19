@@ -25,7 +25,7 @@ pub(super) struct Clock {
     anchors: Vec<(i64, i64, i64)>, // sequence, source time, epoch minus source
     /// Epoch minus source time and its drift, when the anchors agree.
     epoch: Option<(i64, i64)>,
-    conflict: bool,
+    pub(super) conflict: bool,
     edges: Vec<(i64, bool)>,
     bus_edges: Vec<(i64, bool)>,
     device_edges: Vec<(i64, bool)>,

@@ -8,6 +8,22 @@ use duckdb::arrow::{
 };
 use std::collections::hash_map::Entry as Slot;
 
+// These are the decoder revisions that produced the persisted samples.
+pub(super) const WPILOG_REV: &str = "073dbec7f4a54ca2aeb25d2fb98599c53c51bd44";
+pub(super) const HOOT_REV: &str = "69a28a7584ef387a534c2b91c7e161e70bc727e5";
+
+#[test]
+fn decoder_revisions_match_cargo_pins() {
+    for (name, rev) in [("wpilog-polars", WPILOG_REV), ("hoot-polars", HOOT_REV)] {
+        assert!(
+            include_str!("../../../Cargo.toml")
+                .lines()
+                .any(|line| line.starts_with(name) && line.contains(rev)),
+            "Update {name} import diagnostics"
+        );
+    }
+}
+
 const BATCH_ROWS: usize = 32 * 1024;
 
 fn batch<const N: usize>(columns: [(&str, ArrayRef); N]) -> Result<RecordBatch> {
@@ -195,6 +211,11 @@ pub(super) fn write_wpilog(
         ])?;
     }
     fields.flush()?;
+    conn.execute(
+        "INSERT INTO import_diagnostics (source_id,decoder,decoder_revision,decoded_at,declarations)
+         VALUES (?, 'wpilog-polars', ?, current_timestamp, ?)",
+        params![source, WPILOG_REV, ids.len() as i64],
+    )?;
     c.check()?;
     Ok(stats)
 }
@@ -350,6 +371,17 @@ pub(super) fn write_hoot(
     doubles.flush()?;
     strings.finish()?;
     writer.finish()?;
+    let unsupported = report
+        .unsupported_frames
+        .iter()
+        .map(|frame| frame.count)
+        .sum::<u64>();
+    let details = serde_json::to_string(&report).map_err(|e| Error::new("serialization", e))?;
+    conn.execute(
+        "INSERT INTO import_diagnostics VALUES (?, 'hoot-polars', ?, current_timestamp, ?, ?, ?, ?, ?, ?)",
+        params![source, HOOT_REV, signals.len() as i64, report.raw_frames, unsupported,
+            report.out_of_order_frames, report.recovered_tail.is_some(), details],
+    )?;
     c.check()?;
     Ok(stats)
 }

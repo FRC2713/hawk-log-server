@@ -37,6 +37,22 @@ CREATE TABLE IF NOT EXISTS alignments (
     session_id VARCHAR NOT NULL,
     offset_us BIGINT
 );
+ALTER TABLE alignments ADD COLUMN IF NOT EXISTS reference_source_id VARCHAR;
+ALTER TABLE alignments ADD COLUMN IF NOT EXISTS method VARCHAR;
+ALTER TABLE alignments ADD COLUMN IF NOT EXISTS residual_us BIGINT;
+ALTER TABLE alignments ADD COLUMN IF NOT EXISTS warning VARCHAR;
+CREATE TABLE IF NOT EXISTS import_diagnostics (
+    source_id VARCHAR PRIMARY KEY,
+    decoder VARCHAR NOT NULL,
+    decoder_revision VARCHAR NOT NULL,
+    decoded_at TIMESTAMP NOT NULL,
+    declarations BIGINT NOT NULL,
+    raw_frames BIGINT,
+    unsupported_frames BIGINT,
+    out_of_order_frames BIGINT,
+    recovered_tail BOOLEAN,
+    report_json VARCHAR
+);
 CREATE TABLE IF NOT EXISTS hoot_headers (
     source_id VARCHAR PRIMARY KEY,
     source_label VARCHAR NOT NULL,
@@ -55,8 +71,12 @@ SELECT f.source_id, f.sha256, r.robot, s.session, f.filename, f.format, a.offset
        coalesce(s.match_number, f.raw_match_number) AS match_number,
        f.observations, f.start_us, f.end_us, r.robot_id, s.session_id,
        r.team, r.season, s.session_date,
-       coalesce(h.source_label, f.format) AS source_label
+       coalesce(h.source_label, f.format) AS source_label,
+       a.reference_source_id, a.method AS alignment_method, a.residual_us, a.warning AS alignment_warning,
+       d.decoder, d.decoder_revision, d.decoded_at, d.declarations,
+       d.raw_frames, d.unsupported_frames, d.out_of_order_frames, d.recovered_tail
 FROM source_files f
+LEFT JOIN import_diagnostics d USING(source_id)
 LEFT JOIN hoot_headers h USING(source_id)
 LEFT JOIN source_events e USING(source_id)
 JOIN alignments a USING(source_id)

@@ -155,6 +155,7 @@ mod tests {
         auth.protect(
             Router::new()
                 .route("/query", post(|| async {}))
+                .route("/reprocess", post(|| async {}))
                 .route("/build-query", post(|| async {}))
                 .route("/manifest", post(|| async {}))
                 .route("/receive", post(|| async {}))
@@ -199,6 +200,15 @@ mod tests {
         };
         let direct = || request("/query", "127.0.0.1:8787", "http://127.0.0.1:8787");
         assert_eq!(send(direct()).await, StatusCode::OK);
+        assert_eq!(
+            send(request(
+                "/reprocess",
+                "127.0.0.1:8787",
+                "http://127.0.0.1:8787"
+            ))
+            .await,
+            StatusCode::OK
+        );
         assert_eq!(
             send(request(
                 "/build-query",
@@ -331,7 +341,14 @@ mod tests {
             bearer(&router, "/mcp", &grant.access_token).await,
             StatusCode::OK
         );
-        for path in ["/logs", "/query", "/manifest", "/receive", "/align"] {
+        for path in [
+            "/logs",
+            "/query",
+            "/reprocess",
+            "/manifest",
+            "/receive",
+            "/align",
+        ] {
             assert_eq!(
                 bearer(&router, path, &grant.access_token).await,
                 StatusCode::FORBIDDEN,
@@ -470,6 +487,7 @@ mod tests {
         let cookie = suite_cookie();
         for (path, origin, invalid_token, expected) in [
             ("/query", Some(PUBLIC), false, StatusCode::OK),
+            ("/reprocess", Some(PUBLIC), false, StatusCode::OK),
             (
                 "/query",
                 Some("https://other.test"),

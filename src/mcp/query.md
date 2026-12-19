@@ -1,6 +1,6 @@
 # Results and explanation
 
-Use `list_robots`, then `discover` with the robot ID. Choose a session and source. Use source_label to distinguish WPILog (wpilog) from Hoot loggers such as rio or CANivore. Labels can repeat, so filter by source_id. Check `knowledge_search` for context and `find_fields` for raw names and declared types. The latter matches all search words, ignoring case. Try a shorter fragment if a search is empty. Names and units can vary between recordings.
+Use `list_robots`, then `discover` with the robot ID. Choose a session and source. Use source_label to distinguish WPILog (wpilog) from Hoot loggers such as rio or CANivore. Labels can repeat, so filter by source_id. Check `knowledge_search` for context and `find_fields` for raw names and declared types. Field search matches every word, ignoring case. It ranks literal fragments before common FRC synonyms. For example, shooter speed can match FlywheelVelocityRPS. Inspect the raw name, type and units before choosing a signal. Names and units can vary between recordings.
 
 Run one analytical SELECT or WITH. Narrow the query to the chosen source and field. Return only the columns you need. Limits are 16 KiB of SQL, 20 seconds, 1,000 rows and 4 MiB. Read `columns` in order to interpret `rows`. Check `complete` and `limit_reason` before summarizing. Counts and timestamps can be decimal strings. Blobs are base64. Compare `snapshot_id` between calls to spot intervening edits through Hawk.
 
@@ -9,6 +9,10 @@ Run one analytical SELECT or WITH. Narrow the query to the chosen source and fie
 - `fields` has source_id, field_id, name, declared_type and metadata. Reused names can have different types or multiple declarations.
 - `records` contains individual observations with event, event_code, source_id, source_label, field_id, name, declared_type, source_sequence, source_time_us and session_time_us. Values occupy typed columns such as value_boolean, value_bigint, value_float, value_double, value_varchar and value_blob. Array columns end in _list. A missing sample means unknown. State any assumption about carrying values forward.
 - `periods` has source_id, mode (auto, teleop or disabled), start_us inclusive and stop_us exclusive in source time. These intervals require driver station flags.
+
+Before comparing logs, inspect reference_source_id, alignment_method, residual_us and alignment_warning in sources. The reference defines time zero for offsets. A clock_anchor uses wall-clock measurements. A state_transitions match uses enable edges. The residual measures disagreement in microseconds and cannot bound a common systematic delay. Null offsets mean that session time is unavailable.
+
+For missing signals, inspect decoder_revision, declarations, unsupported_frames, out_of_order_frames and recovered_tail in sources. A null revision means the import predates diagnostics. The Hoot report is in import_diagnostics.report_json, keyed by source_id. Unsupported frames alone do not identify a missing signal. Reprocessing is a library action and can change field IDs. Refresh discovery after a revision change.
 
 ## Choose the clock and timestamps
 

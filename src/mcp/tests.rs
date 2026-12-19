@@ -242,3 +242,61 @@ async fn session_knowledge_requires_matching_previous_text() {
     let current = invoke(&router, "knowledge_get", json!({"session_id":id})).await;
     assert_eq!(current["data"]["rows"][0][1], "Wheel changed");
 }
+
+#[test]
+fn field_search_ranks_direct_matches_and_scopes_synonyms_by_robot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let path = dir.path().join("synonyms.wpilog");
+    for (robot, names) in [
+        (
+            "Alpha",
+            vec![
+                "FlywheelVelocityRPS",
+                "ShooterSpeed",
+                "ElevatorTemp",
+                "Warm",
+            ],
+        ),
+        ("Beta", vec!["LauncherRPM"]),
+    ] {
+        let fields = names
+            .iter()
+            .map(|name| (*name, "double", 12f64.to_le_bytes().to_vec()))
+            .collect::<Vec<_>>();
+        crate::fixture::metadata_fixture(&path, &fields);
+        db.upload(
+            Upload {
+                robot: robot.into(),
+                team: None,
+                season: None,
+                session: "Q1".into(),
+                filename: "synonyms.wpilog".into(),
+            },
+            &std::fs::read(&path).unwrap(),
+        )
+        .unwrap();
+    }
+    let r = db.reader().unwrap();
+    let robot = r
+        .query("SELECT robot_id FROM robots WHERE robot='Alpha'")
+        .unwrap()
+        .rows[0][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let search = |text| {
+        r.query(&field_query(&robot, text, 20).unwrap())
+            .unwrap()
+            .rows
+    };
+    let rows = search("SHOOTER speed");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][0], "ShooterSpeed");
+    assert_eq!(rows[1][0], "FlywheelVelocityRPS");
+    assert_eq!(search("lift temperature")[0][0], "ElevatorTemp");
+    assert_eq!(search("wheelVel")[0][0], "FlywheelVelocityRPS");
+    assert!(search("pivot").is_empty());
+    assert!(search("shooter height").is_empty());
+    assert!(search("x'").is_empty());
+}

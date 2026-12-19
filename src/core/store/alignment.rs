@@ -93,6 +93,20 @@ pub(super) fn verified_session(
 /// Choose the same reference on a laptop, the team server and a rebuilt
 /// backup, even if the Hoot arrived before the WPILog. Never assign a base
 /// time to a lone recording or an unsupported pair.
+// Existing libraries lack evidence for the offsets computed before this feature.
+pub(super) fn backfill(conn: &Connection) -> Result<()> {
+    let pending = conn.prepare(
+        "SELECT min(source_id) FROM alignments WHERE method IS NULL AND warning IS NULL GROUP BY session_id"
+    )?.query_map([], |row| row.get::<_, String>(0))?.collect::<duckdb::Result<Vec<_>>>()?;
+    if !pending.is_empty() {
+        for source in pending {
+            recompute(conn, &source)?;
+        }
+        conn.execute_batch("UPDATE server_state SET revision=revision+1")?;
+    }
+    Ok(())
+}
+
 pub(super) fn recompute(conn: &Connection, source: &str) -> Result<()> {
     let session: String = conn.query_row(
         "SELECT session_id FROM alignments WHERE source_id=?",
@@ -111,6 +125,11 @@ pub(super) fn recompute(conn: &Connection, source: &str) -> Result<()> {
         wpilog.push(row.get::<_, bool>(3)?);
     }
     if clocks.len() < 2 {
+        conn.execute(
+            "UPDATE alignments SET reference_source_id=NULL, offset_us=NULL, method=NULL,
+            residual_us=NULL, warning='Single recording' WHERE source_id=?",
+            [source],
+        )?;
         return Ok(());
     }
     let c = Control::new(Duration::from_secs(20));
@@ -124,20 +143,47 @@ pub(super) fn recompute(conn: &Connection, source: &str) -> Result<()> {
         .filter(|(_, clock)| clock.has_evidence())
         .collect();
     candidates.sort_by_key(|(i, _)| !wpilog[*i]);
-    let mut offsets = vec![None; clocks.len()];
+    let mut chosen = None;
     for (_, reference) in candidates {
-        for (clock, offset) in clocks.iter().zip(&mut offsets) {
-            c.check()?;
-            *offset = estimate(clock, Some(reference), 0, &c)?.offset;
-        }
-        if offsets.iter().flatten().count() >= 2 {
+        let estimates = clocks
+            .iter()
+            .map(|clock| estimate(clock, Some(reference), 0, &c))
+            .collect::<Result<Vec<_>>>()?;
+        if estimates.iter().filter(|e| e.offset.is_some()).count() >= 2 {
+            chosen = Some((reference, estimates));
             break;
         }
-        offsets.fill(None);
     }
-    let mut update = conn.prepare("UPDATE alignments SET offset_us=? WHERE source_id=?")?;
-    for (clock, offset) in clocks.iter().zip(offsets) {
-        update.execute(params![offset, clock.source])?;
+    let mut update = conn.prepare(
+        "UPDATE alignments SET offset_us=?, reference_source_id=?,
+        method=?, residual_us=?, warning=? WHERE source_id=?",
+    )?;
+    for (i, clock) in clocks.iter().enumerate() {
+        if let Some((reference, estimates)) = &chosen {
+            let e = &estimates[i];
+            update.execute(params![
+                e.offset,
+                reference.source,
+                e.method,
+                e.residual,
+                (!e.warning.is_empty()).then_some(e.warning),
+                clock.source
+            ])?;
+        } else {
+            let warning = if clock.conflict {
+                "Conflicting clock anchors"
+            } else {
+                "No matching clock evidence"
+            };
+            update.execute(params![
+                None::<i64>,
+                None::<String>,
+                None::<String>,
+                None::<i64>,
+                warning,
+                clock.source
+            ])?;
+        }
     }
     c.check()
 }
@@ -428,6 +474,30 @@ mod tests {
             offset(&db, &target).unwrap(),
             offset(&db, &reference).unwrap(),
         );
+        let check_evidence = |db: &Store| {
+            let logs = db.recordings().unwrap();
+            let reference = logs
+                .values()
+                .find(|r| r.alignment_method.as_deref() == Some("source_reference"))
+                .unwrap();
+            let matched = logs
+                .values()
+                .find(|r| r.alignment_method.as_deref() == Some("clock_anchor"))
+                .unwrap();
+            assert_eq!(
+                matched.reference_source_id.as_ref(),
+                Some(&reference.source_id)
+            );
+            assert_eq!(matched.residual_us, Some(0));
+            assert!(matched.alignment_warning.is_none());
+        };
+        check_evidence(&db);
+        db.conn.execute_batch("UPDATE alignments SET method=NULL, reference_source_id=NULL, residual_us=NULL, warning=NULL").unwrap();
+        drop(db);
+        let mut db = Store::open(root.path()).unwrap();
+        check_evidence(&db);
+        db.reprocess(&target).unwrap();
+        check_evidence(&db);
         assert_eq!(expected.0 - expected.1, -100);
         assert!(expected.0 == 0 || expected.1 == 0);
         let preview = db
@@ -448,6 +518,7 @@ mod tests {
         Store::restore(&backup, &restored).unwrap();
         let db = Store::open(&restored).unwrap();
         assert_eq!(db.entries().unwrap(), entries);
+        check_evidence(&db);
         assert_eq!(offset(&db, &target), Some(expected.0));
         assert_eq!(offset(&db, &reference), Some(expected.1));
     }
@@ -522,6 +593,16 @@ mod tests {
         fixture::transitions(&path, &[0, 2, 4, 6]);
         let unrelated = upload(&mut db, &path, "Q5");
         assert_eq!(offset(&db, &unrelated), None);
+        let logs = db.recordings().unwrap();
+        assert_eq!(
+            logs[&unrelated].alignment_warning.as_deref(),
+            Some("No matching clock evidence")
+        );
+        assert!(logs[&unrelated].residual_us.is_none());
+        assert!(logs.values().any(
+            |r| r.alignment_method.as_deref() == Some("state_transitions")
+                && r.residual_us == Some(0)
+        ));
         assert_eq!(offset(&db, &request.reference_sha256), Some(base));
         fixture::transitions(&path, &[0, 1, 2]);
         request.sha256 = upload(&mut db, &path, "Q5");

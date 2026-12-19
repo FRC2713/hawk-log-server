@@ -152,7 +152,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "find_fields",
-            "Find raw fields whose name contains all the search words, ignoring case.",
+            "Find raw signals by name fragments or FRC synonyms. Literal matches rank first. Verify types and units.",
             json!({"robot":robot,"text":string("Words or part of a recorded name"),"limit":{"type":"integer","minimum":1,"maximum":100}}),
             &["robot", "text"],
         ),
@@ -279,7 +279,9 @@ fn scope(robot: Option<&str>) -> String {
         .unwrap_or_else(|| "true".into())
 }
 
-const RECORDINGS: &str = "SELECT session_id, session, event, match_number, source_id, filename, format, sha256, offset_us, observations, event_code, source_label FROM sources";
+const RECORDINGS: &str = "SELECT session_id, session, event, match_number, source_id, filename, format, sha256, offset_us, observations, event_code, source_label,
+    reference_source_id, alignment_method, residual_us, alignment_warning, decoder, decoder_revision,
+    unsupported_frames, out_of_order_frames, recovered_tail FROM sources";
 
 fn catalog_query(kind: &str, robot: Option<&str>) -> Result<String> {
     let (query, key) = match kind {
@@ -306,6 +308,29 @@ fn catalog_query(kind: &str, robot: Option<&str>) -> Result<String> {
     Ok(format!("{query} WHERE {} ORDER BY {key}", scope(robot)))
 }
 
+/// Words that teams use for the same thing. A query word matches any word in its group.
+const SYNONYMS: &[&[&str]] = &[
+    &["shooter", "flywheel", "launcher"],
+    &["intake", "collector", "roller"],
+    &["drive", "drivetrain", "chassis", "swerve"],
+    &["pose", "odometry", "estimator", "position"],
+    &["heading", "yaw", "gyro", "rotation"],
+    &["angle", "rotation", "position"],
+    &["battery", "vbus", "busvoltage", "voltage"],
+    &["voltage", "volts", "volt"],
+    &["current", "amps", "amperage"],
+    &["velocity", "speed", "rpm", "rps"],
+    &["elevator", "lift"],
+    &["arm", "pivot", "wrist"],
+    &["climber", "climb", "hang"],
+    &["enabled", "enable", "robotenable"],
+    &["temperature", "temp"],
+    &["vision", "camera", "limelight", "photon", "photonvision"],
+    &["auto", "autonomous"],
+    &["setpoint", "target", "goal", "reference"],
+    &["fault", "faults", "error", "warning"],
+];
+
 fn field_query(robot: &str, text: &str, limit: usize) -> Result<String> {
     let words = text.split_whitespace().take(17).collect::<Vec<_>>();
     if !(1..=100).contains(&limit) || !(1..=16).contains(&words.len()) {
@@ -314,19 +339,47 @@ fn field_query(robot: &str, text: &str, limit: usize) -> Result<String> {
             "Choose 1 to 16 search words and a limit from 1 to 100.",
         ));
     }
-    let contains = words
-        .iter()
-        .map(|w| format!("contains(lower(name),lower({}))", literal(w)))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    // Keep literal fragments, including punctuation, and expand only known terms.
+    // A synonym must be a whole token: "arm" shouldn't match "warm".
+    let mut filters = Vec::new();
+    let mut scores = Vec::new();
+    for word in words {
+        let word = word.to_lowercase();
+        let direct = format!("contains(folded,{})", literal(&word));
+        let aliases = SYNONYMS
+            .iter()
+            .filter(|group| group.contains(&word.as_str()))
+            .flat_map(|group| group.iter().copied())
+            .filter(|&alias| alias != word)
+            .collect::<Vec<_>>();
+        if aliases.is_empty() {
+            filters.push(direct);
+        } else {
+            let pattern = format!("(^|[^a-z])({})([^a-z]|$)", aliases.join("|"));
+            scores.push(format!("CASE WHEN {direct} THEN 1 ELSE 0 END"));
+            filters.push(format!(
+                "({direct} OR regexp_matches(tokens,{}))",
+                literal(&pattern)
+            ));
+        }
+    }
+    let order = if scores.is_empty() {
+        String::new()
+    } else {
+        format!("{} DESC, ", scores.join(" + "))
+    };
     Ok(format!(
-        "SELECT name, declared_type, count(DISTINCT source_id) AS files,
-                count(DISTINCT session_id) AS sessions
-         FROM fields JOIN sources USING(source_id)
-         WHERE robot_id={} AND {contains}
-         GROUP BY name, declared_type
-         ORDER BY files DESC, name, declared_type LIMIT {limit}",
-        literal(robot)
+        r"WITH candidates AS (
+            SELECT name, declared_type, count(DISTINCT source_id) AS files,
+                   count(DISTINCT session_id) AS sessions, lower(name) AS folded,
+                   lower(regexp_replace(name, '([a-z])([A-Z])', '\1 \2', 'g')) AS tokens
+            FROM fields JOIN sources USING(source_id)
+            WHERE robot_id={} GROUP BY name, declared_type
+          )
+          SELECT name, declared_type, files, sessions FROM candidates
+          WHERE {} ORDER BY {order}files DESC, name, declared_type LIMIT {limit}",
+        literal(robot),
+        filters.join(" AND ")
     ))
 }
 

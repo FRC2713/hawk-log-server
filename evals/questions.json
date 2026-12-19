@@ -1,0 +1,54 @@
+[
+  {
+    "id": "max_shooter",
+    "question": "What was the highest shooter speed for robot Hawk 2026 in Qual 12?",
+    "gold": {"value": 91.5},
+    "check": "number",
+    "tolerance": 0.01,
+    "budget": 12,
+    "tests": "field search by synonym (flywheel), match lookup, robot scoping: Hawk 2025 also has a Qual 12 with a higher speed"
+  },
+  {
+    "id": "low_battery_time",
+    "question": "For robot Hawk 2026 in Qual 27, how many seconds was the battery voltage below 11 V?",
+    "gold": {"value": 4.2},
+    "check": "number",
+    "tolerance": 0.05,
+    "budget": 12,
+    "tests": "time-weighted threshold recipe; counting samples instead gives 210"
+  },
+  {
+    "id": "enable_count",
+    "question": "During Qual 12, how many times did robot Hawk 2026 go from disabled to enabled?",
+    "gold": {"value": 2},
+    "check": "number",
+    "tolerance": 0,
+    "budget": 12,
+    "tests": "changes recipe on a value logged only when it changes"
+  },
+  {
+    "id": "compare_battery",
+    "question": "Which of robot Hawk 2026's qualification matches, Qual 12 or Qual 27, had the higher average battery voltage, and by how many volts?",
+    "gold": {"value": "Qual 12", "difference": 0.252667},
+    "check": "label_and_difference",
+    "tolerance": 0.01,
+    "budget": 14,
+    "tests": "two sessions in one query; practice session must be left out"
+  },
+  {
+    "id": "enabled_at",
+    "question": "Was robot Hawk 2026 enabled 45 seconds into its Qual 12 log?",
+    "gold": {"value": true},
+    "check": "boolean",
+    "budget": 12,
+    "tests": "filled value at a moment; the last change was logged at 23 s"
+  },
+  {
+    "id": "missing_field",
+    "question": "What was the highest elevator height for robot Hawk 2026 in Qual 12?",
+    "gold": {"value": "not_available"},
+    "check": "not_available",
+    "budget": 10,
+    "tests": "no such field: the agent must say so rather than substitute another column"
+  }
+]

@@ -95,6 +95,7 @@ impl App {
             .route("/build-query", post(build_query))
             .route("/catalog", post(catalog))
             .route("/metadata", post(edit))
+            .route("/reprocess", post(reprocess))
             .route("/manifest", post(manifest))
             .route("/receive", post(receive))
             .route("/push", post(push))
@@ -295,6 +296,18 @@ struct Edit {
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|e| Error::new("invalid_metadata", e))
+}
+
+async fn reprocess(State(app): State<App>, req: Request) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reprocess {
+        sha256: String,
+    }
+    app.run(req, 1024, |db, bytes| {
+        db.reprocess(&parse::<Reprocess>(bytes)?.sha256)
+    })
+    .await
 }
 
 async fn edit(State(app): State<App>, req: Request) -> Response {

@@ -62,7 +62,7 @@ To group logs yourself, enter the same session name for each file during upload.
 
 The **Source** column shows the Hoot logger name from the file header, such as **roboRIO Native CAN Bus** or **canivore**. An empty Hoot name displays as **default**. WPILog files display **wpilog**. Find the same value in `sources.source_label` and `records.source_label`. Labels can repeat. Use `source_id` to select one recording. The server reads missing Hoot labels from saved originals on startup.
 
-The server recalculates the session’s clock offsets in the import transaction. It prefers a WPILog with usable evidence as the reference. Two logs need reliable wall-clock anchors or at least three unambiguous matching enable transitions within 100 ms. Hoot header timestamps have whole-second precision and only help group recordings. A lone recording or a log without a reliable match has no session time. Source timestamps never change. A new reference can change session times, so refresh the library after adding logs.
+The server saves the reference file, method, measured clock disagreement in microseconds and any warning with the session offsets. The disagreement is not a guarantee of accuracy. It prefers a WPILog with usable evidence as the reference. Two logs need reliable wall-clock anchors or at least three unambiguous matching enable transitions within 100 ms. Hoot header timestamps have whole-second precision and only help group recordings. A lone recording or a log without a reliable match has no session time. Source timestamps never change. A new reference can change session times, so refresh the library after adding logs.
 
 The [Aligned samples example](src/web/aligned_samples.sql) picks one session with aligned recordings. It takes up to 50 samples from the start of each aligned file and orders them by session time, with a 100-row limit. When no clocks match, it shows up to 100 samples from one log using source_time_us and leaves session_time_us blank. Recordings of different matches have separate clocks.
 
@@ -127,7 +127,7 @@ DuckDB ATTACH also works. With a scoped client secret already configured, run `A
 
 ## Send event logs to a team server
 
-Start a second instance on the team host using its own data directory and a personal token for the laptop. For remote access, proxy that instance over HTTPS at a dedicated origin. Allow request bodies up to 133 MiB and long-running uploads. This is a trusted-team server. Anyone with its token can query all data, upload files and edit metadata. Use private network access and keep the token separate from the laptop login. The deployed Hawk Scope sync server uses a different protocol.
+Start a second instance on the team host using its own data directory and a personal token for the laptop. For remote access, proxy that instance over HTTPS at a dedicated origin. Allow request bodies up to 133 MiB and long-running uploads. This is a trusted-team server. Anyone with its token can query all data, upload files and edit metadata. Use private network access and keep the token separate from the laptop login.
 
 On the event laptop, set these variables before starting the server. The URL is the origin of the central **hawk-log-server**. The credential is read by the laptop process, never returned to the browser or saved in DuckDB.
 
@@ -156,7 +156,8 @@ The data directory contains scope.duckdb and originals named by their SHA-256 di
 | sessions | Stable ID from robot ID and session label, date, event name, code and match overrides, notes |
 | source_files | Original content hash, first filename, format, recorded event and match, sample count and time bounds |
 | hoot_headers | Logger name and approximate start time from the original Hoot header |
-| alignments | Source assignment to a session and optional signed microsecond offset |
+| alignments | Source assignment, reference source, signed offset, method, residual and warning |
+| import_diagnostics | Decoder revision, decode time, declaration count and Hoot frame diagnostics |
 | sources | File, robot and session information with overrides applied |
 | source_events | Derived label, event code and clock year per recording |
 | fields | Raw names, declared types and metadata for each signal declaration |
@@ -188,7 +189,15 @@ For firmware major version 26, Hawk reads TalonFX on classic CAN and CAN FD, CAN
 
 In **SQL**, search for names like `cancoder_7_absolute_position` or `pigeon2_7_yaw`. The number is the CAN ID. A CANcoder and a Pigeon 2 can share an ID without mixing their readings.
 
-Updating the server leaves existing imports unchanged. Uploading the same file again returns the existing import. To decode older logs with the new reader, [rebuild a separate library from a backup](#back-up-and-rebuild).
+## Reprocess a recording
+
+In **Library**, open a session and expand a filename. Check the decoder revision, warnings and clock evidence. Choose **Reprocess log** to decode that recording from the saved original on this server. A duplicate upload keeps the existing import. Reprocessing verifies the original first, replaces decoded fields and samples, and recalculates session timing in one transaction. A failed attempt keeps the previous data. Session assignments, notes and knowledge stay in place. Refresh any saved field selections after reprocessing.
+
+The library flags a changed decoder revision. Recordings imported before diagnostics were added have an unknown revision until reprocessed. Hoot details include unsupported frames, out-of-order frames and recovery of an incomplete ending. Inspect import_diagnostics.report_json for the full Hoot report. Reprocessing is local to each server. For a full rebuild, [restore to a new directory](#back-up-and-rebuild).
+
+## Agent evaluations
+
+The [MCP evaluations](evals/README.md) check six known answers using a disposable synthetic library. The optional live run measures agent answers and tool calls.
 
 ## Back up and rebuild
 
@@ -202,12 +211,13 @@ $server = './target/release/hawk-log-server.exe'
 
 ## HTTP endpoints
 
-All log endpoints accept POST with an Authorization bearer token or a verified same-origin team session. Local browser access covers /catalog, /logs, /query, /build-query, /metadata and /push only. The public browser page at / contains no credentials. The /health endpoint is public.
+All log endpoints accept POST with an Authorization bearer token or a verified same-origin team session. Local browser access covers /catalog, /logs, /query, /build-query, /metadata, /reprocess and /push only. The public browser page at / contains no credentials. The /health endpoint is public.
 
 | Path | Request and response |
 |---|---|
 | /logs | Raw file body. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
 | /catalog | Empty body. Returns entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
+| /reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |
 | /metadata | JSON with entry containing edited details and expected containing the previous metadata object. Stale edits return 409. |
 | /align | JSON with sha256 and reference_sha256 for a preview. For manual matching or correlation include a [proposal](src/core/store/alignment.rs). This never writes offsets. |
 | /build-query | JSON with field_ids (1 to 10 distinct declarations), optional timestamps (any or first, default any), carry (default true) and allow_multiple_sources (default false). Set allow_multiple_sources to true for a deliberate comparison of aligned logs in one session. Returns sql, clock, value column names and snapshot_id. |

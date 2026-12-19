@@ -215,7 +215,7 @@ pub(super) fn insert(conn: &Connection, source: &str, meta: &Metadata) -> Result
         )?;
     }
     conn.execute(
-        "INSERT INTO alignments VALUES (?, ?, NULL)",
+        "INSERT INTO alignments (source_id,session_id) VALUES (?, ?)",
         params![source, session],
     )?;
     Ok(())

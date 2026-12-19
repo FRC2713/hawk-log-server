@@ -406,6 +406,20 @@ el('refresh').onclick = () => task(async()=>{
 el('back').prepend(icon('back'));
 el('importLink').prepend(icon('plus'));
 
+function reprocess(log, status) {
+  task(async()=>{
+    status.textContent = 'Reprocessing…';
+    try {
+      const receipt = await post('/reprocess',JSON.stringify({sha256:log.sha256}),'application/json');
+      await reload();
+      route();
+      message('notice','Reprocessed '+log.filename+' · '+count(receipt.observations,'sample'));
+    } finally {
+      status.textContent = '';
+    }
+  });
+}
+
 function showDetail() {
   const m = selected[0].metadata;
   el('sessionName').textContent = m.session;
@@ -421,11 +435,27 @@ function showDetail() {
     const timing = info.offset_us==null ? (selected.length===1?'Single log':'Unaligned') : 'Aligned';
     const detail = node('details');
     detail.append(node('summary','',log.filename));
+    const reference = selected.find(other=>recordings[other.sha256].source_id===info.reference_source_id);
+    const method = {source_reference:'Reference clock',clock_anchor:'Wall clock',state_transitions:'Enable transitions'}[info.alignment_method];
+    const revision = info.decoder_revision;
     for (const text of [count(info.observations,'sample'),info.event,info.event_code,
+      method,reference && reference!==log && info.offset_us!=null ? 'Aligned to '+reference.filename : '',
+      info.residual_us==null?'':'Clock disagreement '+info.residual_us.toLocaleString()+' µs',
+      info.alignment_warning,
+      info.declarations==null?'':count(info.declarations,'field'),
+      info.unsupported_frames ? count(info.unsupported_frames,'unsupported frame') : '',
+      info.out_of_order_frames ? count(info.out_of_order_frames,'out-of-order frame') : '',
+      info.recovered_tail ? 'The decoder recovered a partial file ending.' : '',
+      revision ? 'Decoder '+revision.slice(0,8)+(revision!==info.current_revision?' · Update available':'')
+               : 'Reprocess to see import details.',
       info.offset_us==null?'':'Clock offset '+info.offset_us.toLocaleString()+' µs',
       'Source ID '+info.source_id,'SHA-256 '+log.sha256]) {
       if (text) detail.append(node('small','',text));
     }
+    const status = node('output');
+    const action = button('Reprocess log',()=>reprocess(log,status));
+    action.setAttribute('aria-label','Reprocess log '+log.filename);
+    detail.append(action,status);
     el('recordings').append(row('logs',detail,info.source_label,duration,
       node('span',info.offset_us==null?'muted':'good',timing)));
   }

@@ -86,6 +86,16 @@ pub struct Recording {
     observations: i64,
     duration_us: i64,
     offset_us: Option<i64>,
+    reference_source_id: Option<String>,
+    alignment_method: Option<String>,
+    residual_us: Option<i64>,
+    alignment_warning: Option<String>,
+    decoder_revision: Option<String>,
+    current_revision: &'static str,
+    declarations: Option<i64>,
+    unsupported_frames: Option<i64>,
+    out_of_order_frames: Option<i64>,
+    recovered_tail: Option<bool>,
 }
 
 pub struct Store {
@@ -217,6 +227,7 @@ impl Store {
         tx.execute_batch(include_str!("store/schema.sql"))?;
         transfer::initialize(&tx)?;
         index_hoot_headers(&tx, &originals)?;
+        alignment::backfill(&tx)?;
         event::refresh(&tx, None)?;
         tx.commit()?;
         // Leave a valid, reopenable store if an optional extension is missing.
@@ -247,7 +258,10 @@ impl Store {
             .conn
             .prepare(
                 "SELECT sha256, source_id, session_id, robot_id, event, match_number,
-                observations, start_us, end_us, offset_us, event_code, source_label FROM sources",
+                observations, start_us, end_us, offset_us, event_code, source_label,
+                reference_source_id, alignment_method, residual_us, alignment_warning,
+                decoder_revision, declarations, unsupported_frames, out_of_order_frames, recovered_tail, format
+                FROM sources",
             )?
             .query_map([], |row| {
                 Ok((
@@ -263,6 +277,18 @@ impl Store {
                         observations: row.get(6)?,
                         duration_us: row.get::<_, i64>(8)?.saturating_sub(row.get(7)?),
                         offset_us: row.get(9)?,
+                        reference_source_id: row.get(12)?,
+                        alignment_method: row.get(13)?,
+                        residual_us: row.get(14)?,
+                        alignment_warning: row.get(15)?,
+                        decoder_revision: row.get(16)?,
+                        declarations: row.get(17)?,
+                        unsupported_frames: row.get(18)?,
+                        out_of_order_frames: row.get(19)?,
+                        recovered_tail: row.get(20)?,
+                        current_revision: if row.get::<_, String>(21)? == "hoot" {
+                            batches::HOOT_REV
+                        } else { batches::WPILOG_REV },
                     },
                 ))
             })?
@@ -417,23 +443,83 @@ impl Store {
         self.insert_new(entry, bytes)
     }
 
+    /// Rebuild only derived rows. Readers see the previous complete revision until commit.
+    pub fn reprocess(&mut self, sha256: &str) -> Result<Receipt> {
+        let filename = self
+            .conn
+            .query_row(
+                "SELECT filename FROM source_files WHERE sha256=?",
+                [sha256],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::new("not_found", "Log not found. Reload the library."))?;
+        let source_id = file_id(sha256);
+        let entry = Entry {
+            filename,
+            sha256: sha256.to_owned(),
+            metadata: catalog::read(&self.conn, &source_id)?,
+        };
+        let bytes = self.original(&entry).map_err(|e| {
+            Error::new(
+                e.code.as_str(),
+                format!(
+                    "Cannot verify the saved log. Check the original file. {}",
+                    e.message
+                ),
+            )
+        })?;
+        let format = log_format(&entry.filename)?;
+        let tx = self.conn.transaction()?;
+        if format == "hoot" {
+            for sql in [
+                "DELETE FROM telemetry.hoot_doubles WHERE field_key IN (SELECT field_key FROM telemetry.double_fields WHERE source_id=?)",
+                "DELETE FROM telemetry.hoot_strings WHERE string_key IN (SELECT string_key FROM telemetry.string_keys WHERE source_id=?)",
+                "DELETE FROM telemetry.double_fields WHERE source_id=?",
+                "DELETE FROM telemetry.string_keys WHERE source_id=?",
+                "DELETE FROM hoot_headers WHERE source_id=?",
+            ] {
+                tx.execute(sql, [&source_id])?;
+            }
+        }
+        for sql in [
+            "DELETE FROM telemetry.samples WHERE source_id=?",
+            "DELETE FROM fields WHERE source_id=?",
+            "DELETE FROM import_diagnostics WHERE source_id=?",
+        ] {
+            tx.execute(sql, [&source_id])?;
+        }
+        let stats = decode(&tx, &source_id, format, &bytes)?;
+        tx.execute(
+            "UPDATE source_files SET raw_event=?, match_type=?, raw_match_number=?, observations=?,
+             start_us=?, end_us=? WHERE source_id=?",
+            params![
+                stats.identity.event,
+                stats.identity.kind,
+                stats.identity.number,
+                stats.count,
+                stats.start,
+                stats.end,
+                source_id
+            ],
+        )?;
+        finish_decode(&tx, &source_id, &entry, &stats)?;
+        tx.commit()?;
+        Ok(Receipt {
+            source_id,
+            sha256: entry.sha256,
+            session: entry.metadata.session,
+            observations: stats.count,
+            duplicate: false,
+        })
+    }
+
     fn insert_new(&mut self, mut entry: Entry, bytes: &[u8]) -> Result<Receipt> {
         let source_id = file_id(&entry.sha256);
         let format = log_format(&entry.filename)?;
         let dest = entry.path(&self.originals)?;
-        let c = Control::default();
         let tx = self.conn.transaction()?;
-        let stats = if format == "wpilog" {
-            batches::write_wpilog(&tx, &source_id, bytes, &c)?
-        } else {
-            batches::write_hoot(&tx, &source_id, bytes, &c)?
-        };
-        if stats.count == 0 || stats.end == i64::MAX {
-            return Err(Error::new(
-                "decode",
-                "No usable samples found. Check the file and recording format.",
-            ));
-        }
+        let stats = decode(&tx, &source_id, format, bytes)?;
         tx.execute(
             "INSERT INTO source_files (source_id,sha256,filename,format,raw_event,match_type,
              raw_match_number,observations,start_us,end_us) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -455,16 +541,7 @@ impl Store {
             entry.metadata = catalog::defaults(&tx, entry.metadata)?;
         }
         catalog::insert(&tx, &source_id, &entry.metadata)?;
-        event::store(
-            &tx,
-            &source_id,
-            &entry.filename,
-            stats.identity.event.as_deref(),
-            stats.recorded_year,
-            &entry.metadata,
-        )?;
-        alignment::recompute(&tx, &source_id)?;
-        tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
+        finish_decode(&tx, &source_id, &entry, &stats)?;
         // A failed commit can leave a reusable original, never a row without its file.
         if dest.exists() {
             archive::read_original(&self.originals, &entry)?;
@@ -480,6 +557,36 @@ impl Store {
             duplicate: false,
         })
     }
+}
+
+fn decode(tx: &Connection, source_id: &str, format: &str, bytes: &[u8]) -> Result<Stats> {
+    let c = Control::default();
+    let stats = if format == "wpilog" {
+        batches::write_wpilog(tx, source_id, bytes, &c)?
+    } else {
+        batches::write_hoot(tx, source_id, bytes, &c)?
+    };
+    if stats.count == 0 || stats.end == i64::MAX {
+        return Err(Error::new(
+            "decode",
+            "No usable samples found. Check the file and recording format.",
+        ));
+    }
+    Ok(stats)
+}
+
+fn finish_decode(tx: &Connection, source_id: &str, entry: &Entry, stats: &Stats) -> Result<()> {
+    event::store(
+        tx,
+        source_id,
+        &entry.filename,
+        stats.identity.event.as_deref(),
+        stats.recorded_year,
+        &entry.metadata,
+    )?;
+    alignment::recompute(tx, source_id)?;
+    tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
+    Ok(())
 }
 
 fn save_original(dir: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
@@ -577,4 +684,47 @@ fn metadata_topic(name: &str) -> Option<&str> {
     ]
     .iter()
     .find_map(|prefix| name.strip_prefix(prefix))
+}
+
+#[test]
+fn failed_redecode_rolls_back_removed_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let bytes = include_bytes!("../../tests/fixtures/synthetic-two-double.hoot");
+    let receipt = db
+        .upload(
+            Upload {
+                robot: "Hawk".into(),
+                team: None,
+                season: None,
+                session: "Q1".into(),
+                filename: "test.hoot".into(),
+            },
+            bytes,
+        )
+        .unwrap();
+    // Simulate a new decoder rejecting a previously accepted format. The bytes
+    // still pass the digest check, so failure happens after deleting old fields.
+    std::fs::write(
+        db.originals.join(format!("{}.wpilog", receipt.sha256)),
+        bytes,
+    )
+    .unwrap();
+    db.conn
+        .execute_batch("UPDATE source_files SET filename='bad.wpilog'")
+        .unwrap();
+    let reader = db.reader().unwrap();
+    let sql = "SELECT name, value_double FROM records ORDER BY source_sequence";
+    let before = reader.query(sql).unwrap();
+    assert_eq!(db.reprocess(&receipt.sha256).unwrap_err().code, "decode");
+    let after = reader.query(sql).unwrap();
+    assert_eq!(after.rows, before.rows);
+    assert_eq!(after.snapshot_id, before.snapshot_id);
+    assert_eq!(
+        reader
+            .query("SELECT count(*) FROM import_diagnostics")
+            .unwrap()
+            .rows[0][0],
+        "1"
+    );
 }

@@ -114,9 +114,16 @@ def check(package, revision, check_remote):
             assert json.loads(request("/manifest", b"[]", token=token)) == []
             upload = request("/logs?robot=Smoke&season=2026&team=2713&filename=test.hoot",
                              (FIXTURES / "synthetic-two-double.hoot").read_bytes(), token=token)
-            assert json.loads(upload)["observations"] == 2
+            receipt = json.loads(upload)
+            assert receipt["observations"] == 2
+            payload = json.dumps({"sha256": receipt["sha256"]}).encode()
+            request("/reprocess", payload, 401)
+            assert json.loads(request("/reprocess", payload, token=token)) == receipt
             catalog = json.loads(request("/catalog", b"", token=token))
             assert len(catalog["entries"]) == 1
+            info = catalog["recordings"][receipt["sha256"]]
+            assert info["decoder_revision"] == info["current_revision"]
+            assert info["alignment_warning"] == "Single recording"
 
         subprocess.run([app, "--data", data, "--backup-to", backup], env=env, check=True)
         if check_remote:

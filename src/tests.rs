@@ -14,6 +14,79 @@ fn info(filename: &str) -> Upload {
 }
 
 #[test]
+fn reprocess_preserves_metadata_and_other_sources_and_checks_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let path = dir.path().join("data.wpilog");
+    fixture::fixture(&path, false);
+    let wpilog = db
+        .upload(info("data.wpilog"), &fs::read(path).unwrap())
+        .unwrap();
+    let hoot = db
+        .upload(
+            info("data.hoot"),
+            include_bytes!("../tests/fixtures/typed-collisions.hoot"),
+        )
+        .unwrap();
+    let text = db
+        .upload(
+            info("text.hoot"),
+            include_bytes!("../tests/fixtures/text-states.hoot"),
+        )
+        .unwrap();
+    let mut edit = db.entries().unwrap().remove(0);
+    let expected = edit.metadata.clone();
+    edit.metadata.notes = "preserve".into();
+    edit.metadata.knowledge = "new ratio".into();
+    db.edit(edit, &expected).unwrap();
+    let entries = db.entries().unwrap();
+    let reader = db.reader().unwrap();
+    let summary = || {
+        reader.query("SELECT source_id, count(*), count(DISTINCT source_sequence),
+        sum(value_double), count(value_varchar), count(value_bigint) FROM records GROUP BY source_id ORDER BY source_id").unwrap()
+    };
+    let before = summary();
+    for receipt in [&wpilog, &hoot, &text, &hoot] {
+        let update = db.reprocess(&receipt.sha256).unwrap();
+        assert_eq!(update.observations, receipt.observations);
+        assert_eq!(update.source_id, receipt.source_id);
+        assert_eq!(summary().rows, before.rows);
+    }
+    assert_ne!(summary().snapshot_id, before.snapshot_id);
+    assert_eq!(db.entries().unwrap(), entries);
+    let logs = json!(db.recordings().unwrap());
+    let d = &logs[&hoot.sha256];
+    assert_eq!(d["declarations"], 11);
+    assert_eq!(d["decoder_revision"], d["current_revision"]);
+    assert!(d["unsupported_frames"].as_u64().unwrap() > 0);
+    assert!(d["out_of_order_frames"].as_u64().unwrap() > 0);
+    assert_eq!(d["recovered_tail"], true);
+    assert!(logs[&wpilog.sha256]["unsupported_frames"].is_null());
+    let details = reader
+        .query("SELECT report_json FROM import_diagnostics WHERE declarations=11")
+        .unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(details.rows[0][0].as_str().unwrap()).unwrap();
+    assert!(report["recovered_tail"].is_object());
+    assert!(!report["unsupported_frames"].as_array().unwrap().is_empty());
+    let version = summary().snapshot_id;
+    fs::write(
+        dir.path()
+            .join("originals")
+            .join(format!("{}.hoot", hoot.sha256)),
+        b"damaged",
+    )
+    .unwrap();
+    assert_eq!(
+        db.reprocess(&hoot.sha256).unwrap_err().code,
+        "hash_mismatch"
+    );
+    assert_eq!(db.reprocess("missing").unwrap_err().code, "not_found");
+    assert_eq!(summary().snapshot_id, version);
+    assert_eq!(summary().rows, before.rows);
+}
+
+#[test]
 fn backups_and_other_libraries_are_untouched_by_startup() {
     for marker in ["catalog.sqlite", "lake.duckdb", "manifest.json"] {
         let dir = tempfile::tempdir().unwrap();

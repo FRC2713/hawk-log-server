@@ -54,6 +54,7 @@ jobs:
       - run: node --test tests/import_preview.test.mjs
       - run: cargo test --release --locked -- --test-threads=2
       - run: cargo build --release --locked
+      - run: python evals/run_evals.py --binary target/release/hawk-log-server
       - name: Check the glibc it needs
         run: |
           needed=$(objdump -T target/release/hawk-log-server | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
