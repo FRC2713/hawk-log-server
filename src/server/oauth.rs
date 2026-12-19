@@ -50,7 +50,7 @@ struct Code {
     created: Instant,
 }
 
-pub(super) fn routes() -> Router<Arc<AppState>> {
+pub(super) fn routes() -> Router<Arc<AuthState>> {
     Router::new()
         .route(
             "/.well-known/oauth-protected-resource",
@@ -74,7 +74,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 }
 
 /// The public address, when sign-in is set up.
-fn sign_in(state: &AppState) -> Option<&str> {
+fn sign_in(state: &AuthState) -> Option<&str> {
     state.suite.as_ref().and(state.public_url.as_deref())
 }
 
@@ -86,7 +86,7 @@ fn not_set_up() -> Response {
 }
 
 /// The signed-in team member, from the suite gateway's signed session.
-fn person(state: &AppState, headers: &HeaderMap) -> Option<Person> {
+fn person(state: &AuthState, headers: &HeaderMap) -> Option<Person> {
     state.suite.as_ref()?.person(headers)
 }
 
@@ -99,7 +99,7 @@ fn oauth_error(status: StatusCode, code: &str, description: &str) -> Response {
         .into_response()
 }
 
-async fn resource_metadata(State(state): State<Arc<AppState>>) -> Response {
+async fn resource_metadata(State(state): State<Arc<AuthState>>) -> Response {
     let Some(public) = sign_in(&state) else {
         return not_set_up();
     };
@@ -112,7 +112,7 @@ async fn resource_metadata(State(state): State<Arc<AppState>>) -> Response {
     .into_response()
 }
 
-async fn server_metadata(State(state): State<Arc<AppState>>) -> Response {
+async fn server_metadata(State(state): State<Arc<AuthState>>) -> Response {
     let Some(public) = sign_in(&state) else {
         return not_set_up();
     };
@@ -138,7 +138,7 @@ struct Registration {
 }
 
 async fn register(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<AuthState>>,
     Json(registration): Json<Registration>,
 ) -> Response {
     if sign_in(&state).is_none() {
@@ -281,7 +281,7 @@ fn problem(status: StatusCode, message: &str) -> Response {
 }
 
 async fn authorize_page(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<AuthState>>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
@@ -386,7 +386,7 @@ struct Decision {
 }
 
 async fn authorize_decision(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<AuthState>>,
     headers: HeaderMap,
     Form(decision): Form<Decision>,
 ) -> Response {
@@ -466,7 +466,7 @@ fn pkce_matches(verifier: &str, challenge: &str) -> bool {
 }
 
 async fn token(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<AuthState>>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
@@ -573,7 +573,7 @@ async fn token(
     }
 }
 
-fn form_key(state: &AppState, subject: &str) -> String {
+fn form_key(state: &AuthState, subject: &str) -> String {
     let key = format!("{}{}", crate::core::id(), crate::core::id());
     let mut forms = state.oauth.forms.lock().expect("form lock");
     forms.retain(|_, (_, created)| created.elapsed() < FORM_TTL);
@@ -581,13 +581,45 @@ fn form_key(state: &AppState, subject: &str) -> String {
     key
 }
 
-async fn tokens_listing(state: &Arc<AppState>, person: &Person, notice: &str) -> Response {
+async fn tokens_listing(state: &Arc<AuthState>, person: &Person, notice: &str) -> Response {
     let owner = person.id.clone();
     let tokens = match access(state, move |l| l.tokens(Some(&owner))).await {
         Ok(tokens) => tokens,
         Err(error) => return problem(StatusCode::INTERNAL_SERVER_ERROR, &error.message),
     };
     let key = form_key(state, &person.id);
+    if state.native {
+        let mut rows = String::new();
+        for token in tokens.iter().filter(|t| t.revoked_ms.is_none()) {
+            rows.push_str(&format!(
+                r#"<div class="list tokens"><div class="key"><b>{name}</b></div>
+                <time data-created="{created}"></time>
+                <button type="button" class="danger" data-revoke="{id}">Revoke</button></div>"#,
+                name = escape(&token.name),
+                created = token.created_ms,
+                id = escape(&token.id),
+            ));
+        }
+        let list = if rows.is_empty() {
+            r#"<div class="pad">You have no active tokens.</div>"#.to_owned()
+        } else {
+            format!(
+                r#"<div class="list tokens head"><span>Name</span><span>Created</span></div>{rows}"#
+            )
+        };
+        let html = format!(
+            include_str!("tokens.html"),
+            subject = escape(&person.name),
+            key = key,
+            notice = notice,
+            list = list,
+        );
+        return ([
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+        ], Html(html)).into_response();
+    }
     let rows: String = tokens
         .iter()
         .filter(|t| t.revoked_ms.is_none())
@@ -608,7 +640,7 @@ async fn tokens_listing(state: &Arc<AppState>, person: &Person, notice: &str) ->
         StatusCode::OK,
         "Your Hawk Scope tokens",
         &format!(
-            r#"{notice}<p class="muted">Signed in as {subject}. Tokens let the Claude plugin, scripts and synced copies use the team library.</p>
+            r#"{notice}<p class="muted">Signed in as {subject}. Create a token to connect an app or laptop to the team server.</p>
 <form method="post" action="/tokens"><div class="row"><input type="hidden" name="form" value="{key}"><input name="name" placeholder="Token name, such as Laptop" maxlength="100" required><button class="primary" name="action" value="create">Create token</button></div></form>
 {list}"#,
             subject = escape(&person.name),
@@ -616,7 +648,7 @@ async fn tokens_listing(state: &Arc<AppState>, person: &Person, notice: &str) ->
     )
 }
 
-async fn tokens_page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn tokens_page(State(state): State<Arc<AuthState>>, headers: HeaderMap) -> Response {
     if sign_in(&state).is_none() {
         return not_set_up();
     }
@@ -638,7 +670,7 @@ struct TokenAction {
 }
 
 async fn tokens_action(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<AuthState>>,
     headers: HeaderMap,
     Form(request): Form<TokenAction>,
 ) -> Response {
@@ -671,7 +703,7 @@ async fn tokens_action(
             match access(&state, move |l| l.create_token(&name, Some(&owner))).await {
                 Ok(issued) => format!(
                     r#"<p><strong>Copy this token now. It won't be shown again.</strong></p><p><code>{secret}</code></p>
-<p class="muted">For the Claude plugin or scripts, set <code>HAWK_SCOPE_REMOTE={public}</code> and <code>HAWK_SCOPE_TOKEN</code> to this token.</p>"#,
+<p class="muted">Use this token for requests to <code>{public}</code>.</p>"#,
                     secret = escape(&issued.secret),
                     public = escape(&public),
                 ),

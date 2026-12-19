@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Personal tokens · Hawk Scope</title>
+<link rel="stylesheet" href="/console.css">
+<script src="/console.js" defer></script>
+</head>
+<body data-mode="team">
+<header><span id="identity">{subject}</span></header>
+<main class="wrap">
+  <div class="row">
+    <h1>Personal tokens</h1>
+    <button class="primary" id="createToken">Create token</button>
+  </div>
+  <p>Create a separate token for each laptop or app that connects to the team server.</p>
+  <div id="notice" role="status">{notice}</div>
+  <div class="card">{list}</div>
+</main>
+<dialog id="issue" aria-labelledby="issueTitle">
+  <form action="/tokens" method="post" class="stack">
+    <input type="hidden" name="form" value="{key}">
+    <input type="hidden" name="action" value="create">
+    <h2 id="issueTitle">Create token</h2>
+    <label>Token name<input name="name" maxlength="100" placeholder="Event laptop" required pattern=".*\S.*" autofocus></label>
+    <p>This token grants access to the team’s logs, including imports and edits.</p>
+    <div class="tools"><button type="button" class="flat" data-close>Cancel</button><button class="primary">Create token</button></div>
+  </form>
+</dialog>
+<dialog id="revoke" aria-labelledby="revokeTitle">
+  <form action="/tokens" method="post" class="stack">
+    <input type="hidden" name="form" value="{key}">
+    <input type="hidden" name="action" value="revoke">
+    <input type="hidden" name="id">
+    <h2 id="revokeTitle">Revoke <span id="revokeName"></span>?</h2>
+    <p>Apps using this token will lose access on their next request.</p>
+    <div class="tools"><button type="button" class="flat" data-close autofocus>Cancel</button><button class="primary danger">Revoke token</button></div>
+  </form>
+</dialog>
+<dialog id="issued" aria-labelledby="issuedTitle">
+  <div class="stack">
+    <h2 id="issuedTitle">Save your token</h2>
+    <div id="secret"></div>
+    <div class="tools"><button id="copy">Copy token</button><button class="primary" data-close>Done</button></div>
+  </div>
+</dialog>
+</body>
+</html>

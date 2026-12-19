@@ -7,13 +7,15 @@ use std::{
     io::{Read, Write},
 };
 use wpilog_polars::datalog::{DataLogReader, DataLogRecord};
+#[cfg(feature = "native-server")]
+pub mod native;
 mod observations;
 pub(crate) mod regenerate;
 pub(super) mod signal_registry;
 pub use regenerate::RegenerationOutcome;
 pub mod review;
-pub const HOOT_DECODER: &str = "hoot-polars@25b10bfc5d03bb92200e3aa092fa4061ca5cc415";
-pub const DECODER: &str = "wpilog-polars@fb2a65bae3a825692f5dfb43dd1f102385208977";
+pub const HOOT_DECODER: &str = "hoot-polars@5d0a8564a05f9936f2ff0a6ca8e8e9d8544f8703";
+pub const DECODER: &str = "wpilog-polars@073dbec7f4a54ca2aeb25d2fb98599c53c51bd44";
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportOutcome {
     pub status: String,

@@ -27,6 +27,7 @@ pub struct SuiteSignIn {
 }
 
 /// Someone the gateway signed in.
+#[derive(Clone)]
 pub(super) struct Person {
     /// Stable identity, `slack:<workspace>:<user>`. Tokens and consents belong to it.
     pub id: String,

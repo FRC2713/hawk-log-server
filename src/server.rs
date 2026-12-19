@@ -87,11 +87,107 @@ struct AppState {
     library: Library,
     work: PathBuf,
     queries: Semaphore,
+}
+
+/// Authentication shared by both HTTP servers. Only the access database is
+/// opened here. No analytics connection can query the token store.
+#[derive(Clone)]
+pub struct Auth(Arc<AuthState>);
+
+struct AuthState {
+    library: Library,
+    native: bool,
+    local_browser_port: Option<u16>,
+    local_hash: Option<String>,
     /// Verified tokens by secret hash.
     tokens: Mutex<HashMap<String, (Instant, Bearer)>>,
     public_url: Option<String>,
     suite: Option<suite::Verifier>,
     oauth: oauth::Pending,
+}
+
+impl Auth {
+    /// Use a single local token without a team gateway.
+    pub fn local(root: &std::path::Path, token: &str) -> Result<Self> {
+        Self::native(root, Some(token), None, None, None)
+    }
+
+    /// The gateway and personal credentials both work without a shared token.
+    pub fn native(
+        root: &std::path::Path,
+        local_token: Option<&str>,
+        public_url: Option<&str>,
+        suite: Option<SuiteSignIn>,
+        local_browser_port: Option<u16>,
+    ) -> Result<Self> {
+        if local_browser_port.is_some() && (suite.is_some() || public_url.is_some()) {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Local browser access cannot be used with team sign-in.",
+            ));
+        }
+        if local_token.is_some_and(|t| t.len() < 16 || !t.bytes().all(|b| b.is_ascii_graphic())) {
+            return Err(Error::new(
+                "invalid_token",
+                "Set HAWK_NATIVE_TOKEN to a random token of at least 16 printable ASCII characters without spaces.",
+            ));
+        }
+        let public_url = public_url.map(crate::remote::address).transpose()?;
+        if suite.is_some() != public_url.is_some() {
+            return Err(Error::new(
+                "invalid_arguments",
+                "For team sign-in, supply --public-url, --suite-issuer, --suite-team and --suite-public-key together.",
+            ));
+        }
+        let suite = suite.as_ref().map(suite::Verifier::new).transpose()?;
+        let library = Library::open(root)?;
+        if local_browser_port.is_none()
+            && local_token.is_none()
+            && suite.is_none()
+            && !library.tokens(None)?.iter().any(|t| t.revoked_ms.is_none())
+        {
+            return Err(Error::new(
+                "invalid_token",
+                "Create a token with token create --name Laptop, set HAWK_NATIVE_TOKEN or configure team sign-in.",
+            ));
+        }
+        Ok(Self(Arc::new(AuthState {
+            library,
+            native: true,
+            local_browser_port,
+            local_hash: local_token.map(crate::core::access::hash),
+            tokens: Mutex::new(HashMap::new()),
+            public_url,
+            suite,
+            oauth: oauth::Pending::default(),
+        })))
+    }
+
+    pub fn has_local_browser(&self) -> bool {
+        self.0.local_browser_port.is_some()
+    }
+
+    pub fn has_suite(&self) -> bool {
+        self.0.suite.is_some()
+    }
+
+    /// For Quack's blocking thread. The server calculates the digest itself,
+    /// and checks the token on each query so revocation takes effect immediately.
+    pub fn accepts_hash(&self, hash: &str) -> bool {
+        self.0.local_hash.as_deref() == Some(hash)
+            || self
+                .0
+                .library
+                .verify_token_hash(hash)
+                .is_ok_and(|b| b.is_some())
+    }
+
+    pub fn protect(&self, protected: Router) -> Router {
+        protected
+            .route_layer(middleware::from_fn_with_state(self.0.clone(), authorize))
+            .merge(oauth::routes().with_state(self.0.clone()))
+            .route("/health", get(health))
+    }
 }
 
 /// A running server; dropping it does not stop it, call [`RunningServer::stop`].
@@ -167,19 +263,26 @@ pub fn start(options: ServerOptions) -> Result<RunningServer> {
         .build()?;
     let listener = runtime.block_on(tokio::net::TcpListener::bind(options.listen))?;
     let address = listener.local_addr()?;
-    let state = Arc::new(AppState {
-        library: Library::open(&options.library)?,
-        work: options.work,
-        queries: Semaphore::new(options.query_slots),
+    let library = Library::open(&options.library)?;
+    let auth = Auth(Arc::new(AuthState {
+        library: library.clone(),
+        native: false,
+        local_browser_port: None,
+        local_hash: None,
         tokens: Mutex::new(HashMap::new()),
         public_url,
         suite,
         oauth: oauth::Pending::default(),
+    }));
+    let state = Arc::new(AppState {
+        library,
+        work: options.work,
+        queries: Semaphore::new(options.query_slots),
     });
     let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
     let thread = std::thread::spawn(move || {
         runtime.block_on(async move {
-            axum::serve(listener, router(state))
+            axum::serve(listener, auth.protect(router(state)))
                 .with_graceful_shutdown(async {
                     let _ = stopped.await;
                 })
@@ -205,7 +308,7 @@ pub fn serve(options: ServerOptions, stop: &std::sync::atomic::AtomicBool) -> Re
 }
 
 fn router(state: Arc<AppState>) -> Router {
-    let bearer = Router::new()
+    Router::new()
         .route("/v1/status", get(status))
         .route("/v1/runtime", get(runtime))
         .route("/v1/catalog/{kind}", get(catalog))
@@ -235,10 +338,6 @@ fn router(state: Arc<AppState>) -> Router {
             "/mcp",
             post(mcp::handle).get(mcp::no_stream).delete(mcp::no_stream),
         )
-        .layer(middleware::from_fn_with_state(state.clone(), authorize));
-    bearer
-        .merge(oauth::routes())
-        .route("/health", get(health))
         .with_state(state)
 }
 
@@ -315,7 +414,7 @@ async fn blocking<T: Serialize + Send + 'static>(
 
 /// Run quick access-store work (tokens, OAuth clients) on a blocking thread.
 async fn access<T: Send + 'static>(
-    state: &Arc<AppState>,
+    state: &Arc<AuthState>,
     work: impl FnOnce(&Library) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let library = state.library.clone();
@@ -325,7 +424,7 @@ async fn access<T: Send + 'static>(
 }
 
 /// A 401 that tells OAuth clients where to find sign-in.
-fn unauthorized(state: &AppState, message: &str) -> Response {
+fn unauthorized(state: &AuthState, message: &str) -> Response {
     let mut response = envelope(Err(Error::new("unauthorized", message)));
     if let Some(public) = &state.public_url {
         let challenge =
@@ -339,11 +438,74 @@ fn unauthorized(state: &AppState, message: &str) -> Response {
     response
 }
 
+// Only these native UI requests accept a browser session. Transfers into the
+// server, explicit alignment and MCP always require bearer credentials.
+fn browser_api(path: &str) -> bool {
+    matches!(
+        path,
+        "/catalog" | "/logs" | "/metadata" | "/query" | "/build-query" | "/push"
+    )
+}
+
+fn local_browser_request(request: &Request, port: u16) -> bool {
+    let headers = request.headers();
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    matches!(authority.host(), "127.0.0.1" | "localhost")
+        && authority.port_u16().unwrap_or(80) == port
+        && !host.contains('@')
+        && request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<SocketAddr>>()
+            .is_some_and(|peer| peer.0.ip().is_loopback())
+        && headers
+            .get(header::ORIGIN)
+            .is_some_and(|v| v == format!("http://{host}").as_str())
+        && headers.get("x-hawk-scope").is_some_and(|v| v == "browser")
+        && headers
+            .get("sec-fetch-site")
+            .is_none_or(|v| v == "same-origin")
+        && !headers
+            .keys()
+            .any(|name| name == header::FORWARDED || name.as_str().starts_with("x-forwarded-"))
+}
+
 async fn authorize(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<AuthState>>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    // Browser sessions are ambient credentials. Require a same-origin POST
+    // and never downgrade a failed explicit token or an MCP request to cookies.
+    if state.native
+        && request.method() == axum::http::Method::POST
+        && browser_api(request.uri().path())
+        && !request.headers().contains_key(header::AUTHORIZATION)
+    {
+        if state
+            .local_browser_port
+            .is_some_and(|port| local_browser_request(&request, port))
+        {
+            return next.run(request).await;
+        }
+        if let Some(public) = &state.public_url
+            && request
+                .headers()
+                .get(header::ORIGIN)
+                .is_some_and(|v| v == public.as_str())
+            && let Some(person) = state
+                .suite
+                .as_ref()
+                .and_then(|s| s.person(request.headers()))
+        {
+            request.extensions_mut().insert(person);
+            return next.run(request).await;
+        }
+    }
     let secret = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -354,6 +516,9 @@ async fn authorize(
         return unauthorized(&state, "Sign in with a Hawk Scope token");
     };
     let key = crate::core::access::hash(&secret);
+    if state.local_hash.as_ref() == Some(&key) {
+        return next.run(request).await;
+    }
     let cached = state
         .tokens
         .lock()
@@ -365,23 +530,28 @@ async fn authorize(
         Some(bearer) => bearer,
         None => match access(&state, move |l| l.verify_token(&secret)).await {
             Ok(Some(bearer)) => {
-                state
-                    .tokens
-                    .lock()
-                    .expect("token cache lock")
-                    .insert(key, (Instant::now(), bearer.clone()));
+                if !state.native {
+                    state
+                        .tokens
+                        .lock()
+                        .expect("token cache lock")
+                        .insert(key, (Instant::now(), bearer.clone()));
+                }
                 bearer
             }
             Ok(None) => return unauthorized(&state, "This token isn't valid. Sign in again"),
             Err(error) => return envelope(Err(error)),
         },
     };
+    if state.native && bearer.oauth && browser_api(request.uri().path()) {
+        return (StatusCode::FORBIDDEN, "Use a personal token for this API.").into_response();
+    }
     request.extensions_mut().insert(bearer);
     next.run(request).await
 }
 
 /// Forget cached tokens, so a revocation takes effect at once.
-fn forget_token(state: &AppState, token_id: &str) {
+fn forget_token(state: &AuthState, token_id: &str) {
     state
         .tokens
         .lock()

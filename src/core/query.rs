@@ -80,6 +80,10 @@ impl Frame {
 /// Accepts one SELECT query made only of known syntax and allowlisted functions.
 /// DuckDB parses it, so the check sees exactly what the engine would run.
 pub fn validate(sql: &str) -> Result<()> {
+    validate_functions(sql, "")
+}
+
+pub(super) fn validate_functions(sql: &str, extra: &str) -> Result<()> {
     static PARSER: Mutex<Option<Connection>> = Mutex::new(None);
     if sql.len() > MAX_SQL_BYTES {
         return Err(Error::new(
@@ -124,11 +128,11 @@ pub fn validate(sql: &str) -> Result<()> {
             violation("Only one analytical SELECT/WITH query is accepted")
         });
     }
-    walk(&tree)
+    walk(&tree, extra)
 }
 
 /// Walks the tree with an explicit stack, because it nests about three levels per operator.
-fn walk(tree: &str) -> Result<()> {
+fn walk(tree: &str, extra: &str) -> Result<()> {
     let malformed = || Error::new("invalid_sql", "The query could not be checked");
     let bytes = tree.as_bytes();
     let mut stack: Vec<Frame> = Vec::new();
@@ -162,7 +166,7 @@ fn walk(tree: &str) -> Result<()> {
             b'}' | b']' => {
                 let frame = stack.pop().ok_or_else(malformed)?;
                 if frame.object {
-                    node(&frame)?;
+                    node(&frame, extra)?;
                 }
                 at += 1;
             }
@@ -206,7 +210,7 @@ fn walk(tree: &str) -> Result<()> {
     Ok(())
 }
 
-fn node(node: &Frame) -> Result<()> {
+fn node(node: &Frame, extra: &str) -> Result<()> {
     let class = node.get("class");
     let kind = node.get("type");
     if let Some(name) = class
@@ -231,7 +235,9 @@ fn node(node: &Frame) -> Result<()> {
             .get("function_name")
             .ok_or_else(|| violation("The query uses unsupported syntax"))?
             .to_ascii_lowercase();
-        if !unqualified() || !(listed(FUNCTIONS, &name) || listed(SYNTAX, &name)) {
+        if !unqualified()
+            || !(listed(FUNCTIONS, &name) || listed(SYNTAX, &name) || listed(extra, &name))
+        {
             return Err(violation(format!(
                 "Function {name} is outside the supported analytical capabilities"
             )));
@@ -439,6 +445,17 @@ impl Snapshot {
         c: &Control,
         run_id: String,
     ) -> Result<QueryResult> {
+        Self::execute_on(&self.conn, &self.snapshot_id, sql, limits, c, run_id)
+    }
+
+    pub(crate) fn execute_on(
+        conn: &Connection,
+        snapshot_id: &str,
+        sql: &str,
+        limits: Limits,
+        c: &Control,
+        run_id: String,
+    ) -> Result<QueryResult> {
         validate(sql)?;
         c.check()?;
         if limits.rows == 0
@@ -451,12 +468,17 @@ impl Snapshot {
                 "Rows must be 1–1000000 and bytes 1024–67108864",
             ));
         }
-        let watchdog = InterruptGuard::start(&self.conn, c)?;
+        let watchdog = InterruptGuard::start(conn, c)?;
         let result = (|| -> Result<QueryResult> {
             let bind_started = Instant::now();
-            let prepared = self.conn.prepare(sql);
+            let prepared = conn.prepare(sql);
             crate::diagnostics::log("DEBUG", json!({"event":"query_bind", "elapsed_seconds":bind_started.elapsed().as_secs_f64(), "success":prepared.is_ok()}).to_string());
-            let mut stmt = prepared.map_err(|e| Error::new("invalid_sql", format!("{e}\nIf a published relation or column changed, refresh discovery (names discover) and select the exact binding again.")))?;
+            let mut stmt = prepared.map_err(|e| {
+                Error::new(
+                    "invalid_sql",
+                    format!("{e}\nCheck the table and column names in the current catalog."),
+                )
+            })?;
             // duckdb-rs 1.20000.1: stream_arrow executes the statement with
             // duckdb_execute_prepared_streaming. Dropping its unconsumed handle
             // leaves the result on Statement; raw_query only creates Rows over
@@ -503,7 +525,7 @@ impl Snapshot {
                 columns,
                 rows: Vec::new(),
                 complete: true,
-                snapshot_id: self.snapshot_id.clone(),
+                snapshot_id: snapshot_id.to_owned(),
                 run_id: run_id.clone(),
                 limit_reason: None,
             };
@@ -557,7 +579,7 @@ impl Snapshot {
         drop(watchdog);
         let result = c.check().and(result);
         result.map_err(|mut e| {
-            e.details = Some(json!({"run_id":run_id,"snapshot_id":self.snapshot_id}));
+            e.details = Some(json!({"run_id":run_id,"snapshot_id":snapshot_id}));
             e
         })
     }

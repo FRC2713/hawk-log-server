@@ -1,0 +1,146 @@
+-- Stable, content-independent identities let independent servers agree on a
+-- robot and session before all recordings have arrived.
+CREATE TABLE IF NOT EXISTS robots (
+    robot_id VARCHAR PRIMARY KEY,
+    robot VARCHAR NOT NULL,
+    team INTEGER,
+    season INTEGER
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id VARCHAR PRIMARY KEY,
+    robot_id VARCHAR NOT NULL REFERENCES robots(robot_id),
+    session VARCHAR NOT NULL,
+    event VARCHAR,
+    match_number BIGINT,
+    session_date VARCHAR,
+    notes VARCHAR NOT NULL DEFAULT ''
+);
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS event_code VARCHAR;
+CREATE TABLE IF NOT EXISTS knowledge (
+    session_id VARCHAR PRIMARY KEY,
+    body VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_files (
+    source_id VARCHAR PRIMARY KEY,
+    sha256 VARCHAR UNIQUE NOT NULL,
+    filename VARCHAR NOT NULL,
+    format VARCHAR NOT NULL,
+    raw_event VARCHAR,
+    match_type BIGINT,
+    raw_match_number BIGINT,
+    observations BIGINT NOT NULL,
+    start_us BIGINT NOT NULL,
+    end_us BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alignments (
+    source_id VARCHAR PRIMARY KEY REFERENCES source_files(source_id),
+    session_id VARCHAR NOT NULL,
+    offset_us BIGINT
+);
+CREATE TABLE IF NOT EXISTS hoot_headers (
+    source_id VARCHAR PRIMARY KEY,
+    source_label VARCHAR NOT NULL,
+    start_epoch_us BIGINT
+);
+-- Derived once per recording. Session overrides stay in sessions.
+CREATE TABLE IF NOT EXISTS source_events (
+    source_id VARCHAR PRIMARY KEY,
+    event VARCHAR,
+    event_code VARCHAR,
+    recorded_year INTEGER
+);
+CREATE OR REPLACE VIEW sources AS
+SELECT f.source_id, f.sha256, r.robot, s.session, f.filename, f.format, a.offset_us,
+       e.event, e.event_code, f.match_type,
+       coalesce(s.match_number, f.raw_match_number) AS match_number,
+       f.observations, f.start_us, f.end_us, r.robot_id, s.session_id,
+       r.team, r.season, s.session_date,
+       coalesce(h.source_label, f.format) AS source_label
+FROM source_files f
+LEFT JOIN hoot_headers h USING(source_id)
+LEFT JOIN source_events e USING(source_id)
+JOIN alignments a USING(source_id)
+JOIN sessions s USING(session_id)
+JOIN robots r USING(robot_id);
+
+-- A declaration belongs to one source. A reused WPILib entry gets a new field_id.
+CREATE TABLE IF NOT EXISTS fields (
+    field_id VARCHAR PRIMARY KEY, source_id VARCHAR NOT NULL,
+    name VARCHAR NOT NULL, declared_type VARCHAR NOT NULL,
+    metadata VARCHAR, entry BIGINT, lifecycle BIGINT
+);
+CREATE SCHEMA IF NOT EXISTS telemetry;
+CREATE TABLE IF NOT EXISTS telemetry.samples (
+    source_id VARCHAR, field_id VARCHAR, source_sequence BIGINT, source_time_us BIGINT,
+    value_boolean BOOLEAN, value_bigint BIGINT, value_float FLOAT, value_double DOUBLE,
+    value_varchar VARCHAR, value_blob BLOB, value_boolean_list BOOLEAN[],
+    value_bigint_list BIGINT[], value_float_list FLOAT[], value_double_list DOUBLE[],
+    value_varchar_list VARCHAR[]
+);
+-- High-rate Hoot doubles carry one compact field key per update. Keep the
+-- public IDs in the dictionary once per channel, not once per sample.
+CREATE TABLE IF NOT EXISTS telemetry.double_fields (
+    field_key BIGINT PRIMARY KEY, source_id VARCHAR NOT NULL, field_id VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telemetry.hoot_doubles (
+    field_key BIGINT, source_sequence BIGINT, source_time_us BIGINT, value_double DOUBLE
+);
+-- A key identifies one text value on one Hoot signal. The three integer
+-- columns below retain every observation, including identical writes.
+CREATE TABLE IF NOT EXISTS telemetry.string_keys (
+    string_key BIGINT PRIMARY KEY, source_id VARCHAR NOT NULL,
+    field_id VARCHAR NOT NULL, value_varchar VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telemetry.hoot_strings (
+    string_key BIGINT, source_sequence BIGINT, source_time_us BIGINT
+);
+CREATE OR REPLACE VIEW telemetry.clock_inputs AS
+SELECT * FROM telemetry.samples
+UNION ALL BY NAME
+SELECT k.source_id, k.field_id, t.source_sequence, t.source_time_us, k.value_varchar
+FROM telemetry.hoot_strings t JOIN telemetry.string_keys k USING(string_key);
+
+CREATE OR REPLACE VIEW telemetry.all_samples AS
+SELECT * FROM telemetry.clock_inputs
+UNION ALL BY NAME
+SELECT f.source_id, f.field_id, d.source_sequence, d.source_time_us, d.value_double
+FROM telemetry.hoot_doubles d JOIN telemetry.double_fields f USING(field_key);
+
+CREATE OR REPLACE VIEW records AS
+SELECT s.robot, s.session, s.filename, f.name, f.declared_type,
+       t.source_time_us + s.offset_us AS session_time_us, t.*,
+       s.robot_id, s.session_id, s.event, s.event_code, s.source_label
+FROM telemetry.all_samples t
+JOIN fields f ON t.field_id = f.field_id
+JOIN sources s ON t.source_id = s.source_id;
+
+-- Collapse simultaneous updates first. Only carry mode flags within one file.
+-- Endpoints are exclusive, including the last sample at end_us.
+CREATE OR REPLACE VIEW periods AS
+WITH flags AS (
+    SELECT source_id, source_time_us AS t,
+        arg_max(CASE WHEN name IN ('/DriverStation/Enabled','DS:enabled')
+            THEN value_boolean END, source_sequence) AS enabled,
+        arg_max(CASE WHEN name IN ('/DriverStation/Autonomous','DS:autonomous')
+            THEN value_boolean END, source_sequence) AS auto
+    FROM records
+    WHERE name IN ('/DriverStation/Enabled','DS:enabled','/DriverStation/Autonomous','DS:autonomous')
+      AND value_boolean IS NOT NULL
+    GROUP BY source_id, source_time_us
+), states AS (
+    SELECT source_id, t,
+        CASE WHEN NOT last_value(enabled IGNORE NULLS) OVER w THEN 'disabled'
+             WHEN last_value(enabled IGNORE NULLS) OVER w THEN
+                 CASE last_value(auto IGNORE NULLS) OVER w
+                     WHEN true THEN 'auto' WHEN false THEN 'teleop' END
+        END AS mode
+    FROM flags WINDOW w AS (PARTITION BY source_id ORDER BY t)
+), edges AS (
+    SELECT * FROM states
+    QUALIFY mode IS DISTINCT FROM lag(mode) OVER (PARTITION BY source_id ORDER BY t)
+), spans AS (
+    SELECT source_id, mode, t AS start_us,
+        coalesce(lead(t) OVER (PARTITION BY source_id ORDER BY t), end_us + 1) AS stop_us
+    FROM edges JOIN sources USING (source_id)
+)
+SELECT * FROM spans WHERE mode IS NOT NULL;

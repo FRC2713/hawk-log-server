@@ -2,21 +2,29 @@
 name = "hawk-scope"
 version = "0.2.0"
 edition = "2024"
+default-run = "hawk-scope"
 
 [features]
 default = ["desktop", "server"]
 desktop = ["dep:eframe", "dep:egui_extras", "dep:rfd"]
 lifecycle-benchmark = ["desktop"]
 server = ["dep:axum", "dep:tokio", "dep:tokio-util", "dep:futures-util", "dep:jsonwebtoken"]
+native-server = ["server", "hoot-polars/arrow", "wpilog-polars/arrow", "duckdb/vscalar", "duckdb/vscalar-arrow", "dep:chrono"]
+
+[[bin]]
+name = "hawk-log-server"
+path = "src/native_server/main.rs"
+required-features = ["native-server"]
 
 [[example]]
 name = "lifecycle_benchmark"
 required-features = ["lifecycle-benchmark"]
 
 [dependencies]
-hoot-polars = { git = "https://github.com/willtoth/hoot-polars", rev = "25b10bfc5d03bb92200e3aa092fa4061ca5cc415", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
+hoot-polars = { git = "https://github.com/willtoth/hoot-polars", rev = "69a28a7584ef387a534c2b91c7e161e70bc727e5", default-features = false }
 duckdb = { version = "=1.20000.1", features = ["bundled", "parquet", "appender-arrow", "json"] }
-wpilog-polars = { git = "https://github.com/willtoth/wpilog-polars", rev = "fb2a65bae3a825692f5dfb43dd1f102385208977" }
+wpilog-polars = { git = "https://github.com/willtoth/wpilog-polars", rev = "073dbec7f4a54ca2aeb25d2fb98599c53c51bd44", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ctrlc = { version = "3", features = ["termination"] }
@@ -43,6 +51,7 @@ keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sy
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 
 [profile.dev]

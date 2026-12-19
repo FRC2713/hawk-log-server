@@ -2,6 +2,12 @@
 
 Hawk Scope is a desktop app and CLI for FRC teams to explore robot telemetry across matches and practice sessions. Import WPILib `.wpilog` and CTRE `.hoot` recordings, browse fields by robot and session, and use SQL to compare runs. A local library works offline. Teams can also host a shared library and sync their laptops.
 
+## Use the browser-based log server
+
+Run [hawk-log-server](docs/native-server.md) on an event laptop for offline analysis or behind an HTTPS proxy for a team. A fresh local library opens without a token. Each upload row can use automatic naming or a session you choose. The server stores telemetry and metadata in native DuckDB and retains the original logs. It supports team sign-in, clock alignment, concurrent browser and MCP queries, and optional read-only Quack connections. When connected, the laptop can send missing recordings and their details to another log server. Use a new data directory for this workflow. The desktop library and its sync service use a different format.
+
+For the team deployment, follow [Running the Hawk Scope server](deploy/README.md). The Linux release serves the browser console, MCP and laptop uploads through Hawk Suite. Use the [native backup instructions](docs/native-server.md#back-up-and-rebuild) for this server.
+
 ## Open the desktop app
 
 **From an application bundle**, keep the whole directory together and launch `hawk-scope.exe` on Windows or `hawk-scope` on Linux and macOS. The adjacent `runtime/` directory contains the database extensions.
@@ -46,7 +52,7 @@ $field = $names.fields | Where-Object { $_.raw_example } | Select-Object -First 
 
 Use `observations` for individual recorded values, `epochs` for the timestamps in a source, and `signals` to see the latest value of each signal at those timestamps. Filter by session and source when comparing runs. The CLI also accepts SQL from a file with `query --file analysis.sql`. [SQL recipes](skills/hawk-scope/sql-recipes.md)
 
-## Share a team library
+## Share a desktop library
 
 One machine hosts the shared library. Each laptop can keep a full local copy, import logs offline, and sync later. Query history stays on the machine where the query ran. The examples below assume the packaged `hawk-scope` executable is on your path.
 
@@ -56,8 +62,6 @@ On the host, create a token for the laptop and start the server behind an HTTPS 
 hawk-scope --library ./shared-library token create --name "Drive team laptop"
 hawk-scope --library ./shared-library serve --listen 127.0.0.1:8750
 ```
-
-For the team's server (a Proxmox container behind the Hawk suite's Caddy, with nightly backups to R2), follow [Running the Hawk Scope server](deploy/README.md). Each push to main publishes the server as a GitHub release, and the container installs it with `sudo hawk-scope-update`.
 
 On the laptop, substitute your team's server address and choose an empty directory for the copy. After running sign-in, paste the token and press Enter. Hawk Scope saves it in the OS keychain.
 
@@ -77,9 +81,9 @@ Open the copy in the desktop app and choose **Sync** to send local changes, down
 
 - **Codex or Claude Code with a local library.** Install the bundled `hawk-scope` skill and point it at the executable and library. It can query telemetry and write offline HTML reports. [Skill setup](skills/hawk-scope/setup.md)
 - **Claude Code with a shared server.** Run `/plugin marketplace add willtoth/hawk-scope`, then `/plugin install hawk-scope@hawk-scope`. Set `HAWK_SCOPE_REMOTE` to the server URL and `HAWK_SCOPE_TOKEN` to a personal token.
-- **MCP clients.** Connect to `https://YOUR-SERVER/mcp`. For browser sign-in, the host also sets `serve --public-url` and the Hawk suite sign-in (`--suite-issuer`, `--suite-team`, `--suite-public-key`). The server checks the suite's signed session itself on `/oauth/authorize` and `/tokens`. [Server setup](deploy/README.md) [MCP query guide](skills/hawk-scope/mcp.md)
+- **MCP clients.** Connect to `https://YOUR-SERVER/mcp`. For browser sign-in, the host also sets `--public-url` and the Hawk suite sign-in (`--suite-issuer`, `--suite-team`, `--suite-public-key`). The server checks the suite's signed session itself on `/oauth/authorize` and `/tokens`. [Server setup](deploy/README.md) [MCP query guide](skills/hawk-scope/mcp.md)
 
-## Back up and restore
+## Back up and restore a desktop library
 
 Choose a new directory for the backup and another for the restored library. Backups include the managed originals and telemetry. Keep the matching application runtime with long-lived backups.
 

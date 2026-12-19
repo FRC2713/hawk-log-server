@@ -1,0 +1,244 @@
+use super::*;
+use crate::auth::Auth;
+use axum::{
+    body::{Body, to_bytes},
+    http::Request,
+};
+use hawk_scope::core::import::native::{Store, Upload};
+use tower::ServiceExt;
+
+const TOKEN: &str = "native-test-token";
+
+fn server() -> (tempfile::TempDir, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    db.upload(
+        Upload {
+            robot: "Test".into(),
+            team: Some(2713),
+            season: Some(2026),
+            session: "Coach's test".into(),
+            filename: "TXFOR_Q1.hoot".into(),
+        },
+        include_bytes!("../../../tests/fixtures/synthetic-two-double.hoot"),
+    )
+    .unwrap();
+    let auth = Auth::local(dir.path(), TOKEN).unwrap();
+    (dir, App::new(db, auth, None).unwrap().router())
+}
+
+async fn rpc(router: &Router, method: &str, params: Value) -> Value {
+    let request = json!({"jsonrpc":"2.0","id":"check","method":method,"params":params});
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(request.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let reply: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(reply["id"], "check");
+    assert!(reply["result"].is_object(), "{reply}");
+    reply["result"].clone()
+}
+
+async fn invoke(router: &Router, name: &str, args: Value) -> Value {
+    let result = rpc(router, "tools/call", json!({"name":name,"arguments":args})).await;
+    let envelope: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["isError"], envelope["ok"] == false);
+    envelope
+}
+
+#[tokio::test]
+async fn transport_requires_auth_and_exposes_guides() {
+    let (_dir, router) = server();
+    let post = || Request::post("/mcp").header(header::CONTENT_TYPE, "application/json");
+    let denied = router
+        .clone()
+        .oneshot(post().body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let foreign = router
+        .clone()
+        .oneshot(
+            post()
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::HOST, "localhost")
+                .header(header::ORIGIN, "https://other.test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+
+    let init = rpc(
+        &router,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18"}),
+    )
+    .await;
+    assert_eq!(init["protocolVersion"], "2025-06-18");
+    let listed = rpc(&router, "tools/list", json!({})).await;
+    let tools = listed["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 12);
+    for t in tools {
+        assert_eq!(
+            t["annotations"]["readOnlyHint"],
+            t["name"] != "knowledge_save"
+        );
+    }
+    let resources = rpc(&router, "resources/list", json!({})).await;
+    for resource in resources["resources"].as_array().unwrap() {
+        let read = rpc(&router, "resources/read", json!({"uri":resource["uri"]})).await;
+        let tool = rpc(
+            &router,
+            "tools/call",
+            json!({"name":"read_guide","arguments":{"topic":resource["name"]}}),
+        )
+        .await;
+        assert_eq!(tool["content"][0]["text"], read["contents"][0]["text"]);
+    }
+    let refused = invoke(&router, "query", json!({"sql":"DELETE FROM robots"})).await;
+    assert_eq!(refused["error"]["code"], "read_only_violation");
+    let refused = invoke(
+        &router,
+        "preview_alignment",
+        json!({"sha256":"a","reference_sha256":"b","expected":{}}),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], "invalid_arguments");
+}
+
+#[tokio::test]
+async fn discovery_and_queries_use_native_catalog() {
+    let (_dir, router) = server();
+    let robots = invoke(&router, "list_robots", json!({})).await;
+    let robot = &robots["data"]["rows"][0][0];
+    assert_eq!(robots["data"]["rows"][0][1], "Test", "{robots}");
+    let discovery = invoke(&router, "discover", json!({"robot":robot})).await;
+    let source = discovery["data"]["rows"][0][4].as_str().unwrap();
+    assert_eq!(discovery["data"]["rows"][0][10], "2026txfor");
+    assert_eq!(discovery["data"]["rows"][0][11], "Simulation");
+    let by_event = invoke(&router, "search_sessions", json!({"text":"2026TXFOR"})).await;
+    assert_eq!(by_event["data"]["rows"][0][2], "Coach's test");
+    let fields = invoke(&router, "find_fields", json!({"robot":robot,"text":"X"})).await;
+    assert_eq!(fields["data"]["rows"][0][0], "x", "{fields}");
+    for kind in ["robots", "sessions", "sources", "fields", "alignments"] {
+        let catalog = invoke(&router, "catalog", json!({"kind":kind,"robot":robot})).await;
+        assert!(catalog["data"]["rows"][0].is_array(), "{kind}: {catalog}");
+    }
+    let guide = guide("recipes").unwrap().replace('\r', "");
+    let mut queries = guide
+        .split("```sql\n")
+        .skip(1)
+        .map(|s| s.split("```").next().unwrap().replace("SOURCE", source));
+    let declarations = invoke(&router, "query", json!({"sql":queries.next().unwrap()})).await;
+    let field = declarations["data"]["rows"][0][0].as_str().unwrap();
+    let mut results = Vec::new();
+    for sql in queries.by_ref().take(4) {
+        let data = invoke(&router, "query", json!({"sql":sql.replace("FIELD",field)})).await;
+        assert_eq!(data["data"]["complete"], true, "{data}");
+        results.push(data["data"]["rows"].clone());
+    }
+    assert_eq!(results.len(), 4);
+    assert_eq!(results[0][0][3], 1.0);
+    assert_eq!(results[0][1][3], 2.0);
+    assert_eq!(results[1], json!([]));
+    assert_eq!(results[2][0][0], 0.0);
+    assert_eq!(results[3], json!([["TXFOR_Q1.hoot", source, false]]));
+    let summary = queries.next().unwrap();
+    assert!(queries.next().is_none());
+
+    let path = _dir.path().join("power.wpilog");
+    crate::fixture::metadata_fixture(
+        &path,
+        &[
+            ("Voltage", "double", 12f64.to_le_bytes().to_vec()),
+            ("Current", "double", 3f64.to_le_bytes().to_vec()),
+        ],
+    );
+    let upload = Request::post("/logs?robot=Test&filename=power.wpilog")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .body(Body::from(std::fs::read(path).unwrap()))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(upload).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let ids = invoke(&router,"query",json!({"sql":"SELECT field_id FROM fields WHERE name IN ('Current','Voltage') ORDER BY name"})).await;
+    let rows = &ids["data"]["rows"];
+    let recipe = guide
+        .split("```json\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap()
+        .replace("CURRENT_ID", rows[0][0].as_str().unwrap())
+        .replace("VOLTAGE_ID", rows[1][0].as_str().unwrap());
+    let built = invoke(
+        &router,
+        "build_query",
+        serde_json::from_str(&recipe).unwrap(),
+    )
+    .await;
+    assert_eq!(built["data"]["clock"], "source_time_us", "{built}");
+    assert_eq!(built["data"]["columns"], json!(["Current", "Voltage"]));
+    let sql = built["data"]["sql"].as_str().unwrap();
+    let preview = invoke(&router, "query", json!({"sql":sql})).await;
+    assert_eq!(
+        preview["data"]["rows"],
+        json!([["10", 3.0, 12.0]]),
+        "{preview}"
+    );
+    let prefix = sql.split_once("SELECT * FROM readings").unwrap().0;
+    let result = invoke(
+        &router,
+        "query",
+        json!({"sql":format!("{prefix}{summary}")}),
+    )
+    .await;
+    assert_eq!(
+        result["data"]["rows"],
+        json!([["1", "1", 36.0]]),
+        "{result}"
+    );
+    let mixed = invoke(
+        &router,
+        "build_query",
+        json!({"field_ids":[field,rows[0][0]]}),
+    )
+    .await;
+    assert_eq!(mixed["error"]["code"], "invalid_arguments");
+}
+
+#[tokio::test]
+async fn session_knowledge_requires_matching_previous_text() {
+    let (_dir, router) = server();
+    let sessions = invoke(&router, "search_sessions", json!({"text":"COACH'S"})).await;
+    let id = &sessions["data"]["rows"][0][1];
+    assert_eq!(sessions["data"]["rows"][0][2], "Coach's test", "{sessions}");
+    let save = json!({"session_id":id,"expected":"","body":"Wheel changed"});
+    let saved = invoke(&router, "knowledge_save", save.clone()).await;
+    assert_eq!(saved["data"]["saved"], true, "{saved}");
+    let stale = invoke(&router, "knowledge_save", save).await;
+    assert_eq!(stale["error"]["code"], "assignment_conflict");
+    let search = invoke(
+        &router,
+        "knowledge_search",
+        json!({"season":2026,"text":"wheel"}),
+    )
+    .await;
+    assert_eq!(search["data"]["rows"][0][2], *id, "{search}");
+    let current = invoke(&router, "knowledge_get", json!({"session_id":id})).await;
+    assert_eq!(current["data"]["rows"][0][1], "Wheel changed");
+}

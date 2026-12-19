@@ -20,8 +20,8 @@ const ANCHOR_WINDOW_US: i64 = 10_000_000;
 const ANCHOR_DRIFT_LIMIT_US: i64 = 100_000;
 
 #[derive(Default, Debug)]
-struct Clock {
-    source: String,
+pub(super) struct Clock {
+    pub(super) source: String,
     start: i64,
     end: i64,
     anchors: Vec<(i64, i64, i64)>, // sequence, source time, epoch minus source
@@ -35,6 +35,62 @@ struct Clock {
     state: BTreeMap<String, bool>,
     valid: bool,
     contradictory: bool,
+}
+
+impl Clock {
+    #[cfg(feature = "native-server")]
+    pub(super) fn has_evidence(&self) -> bool {
+        self.epoch.is_some() || self.edges.len() >= 3
+    }
+
+    /// Coarse Hoot start times can identify a capture, but are not precise
+    /// enough to place individual samples on another logger's clock.
+    #[cfg(feature = "native-server")]
+    pub(super) fn same_capture(
+        &self,
+        other: &Self,
+        header: Option<i64>,
+        other_header: Option<i64>,
+        c: &Control,
+    ) -> Result<bool> {
+        if self.conflict || other.conflict {
+            return Ok(false);
+        }
+        let wall = self
+            .epoch
+            .map(|e| e.0)
+            .or(header)
+            .zip(other.epoch.map(|e| e.0).or(other_header));
+        if let Some((a, b)) = wall {
+            let delta = i128::from(b) - i128::from(a);
+            if i128::from(self.start) > i128::from(other.end) + delta
+                || i128::from(self.end) < i128::from(other.start) + delta
+            {
+                return Ok(false);
+            }
+        }
+        if self.edges.len() >= 3 && other.edges.len() >= 3 {
+            let Some((offset, _)) = transition_offset(self, other, c)? else {
+                return Ok(false);
+            };
+            // A Hoot header can predate the record clock by several seconds.
+            // Only precise anchors can contradict a measured transition offset.
+            return Ok(self.epoch.zip(other.epoch).is_none_or(|((a, _), (b, _))| {
+                b.checked_sub(a)
+                    .is_some_and(|delta| delta.abs_diff(offset) <= TOLERANCE_US as u64)
+            }));
+        }
+        Ok(wall.is_some())
+    }
+
+    pub(super) fn new(source: String, start: i64, end: i64) -> Self {
+        Self {
+            source,
+            start,
+            end,
+            ..Default::default()
+        }
+    }
 }
 
 /// The smallest anchor and how far later windows' minima drift above it. A leading run of windows
@@ -56,7 +112,7 @@ fn anchor_estimate(anchors: &[(i64, i64, i64)]) -> Option<(i64, i64)> {
     let drift = windows
         .values()
         .skip_while(|m| **m > median)
-        .map(|m| m - low)
+        .map(|m| m.saturating_sub(low))
         .max()?;
     Some((low, drift))
 }
@@ -68,7 +124,7 @@ fn events(mut raw: Vec<(i64, bool)>) -> Vec<(i64, bool)> {
     let mut merged: Vec<(i64, bool, i64)> = Vec::new();
     for (time, state) in raw {
         if let Some(last) = merged.last_mut() {
-            if last.1 == state && time - last.2 <= TOLERANCE_US {
+            if last.1 == state && time.saturating_sub(last.2) <= TOLERANCE_US {
                 last.2 = time;
                 continue;
             }
@@ -79,7 +135,7 @@ fn events(mut raw: Vec<(i64, bool)>) -> Vec<(i64, bool)> {
     for event in merged {
         if clean
             .last()
-            .is_some_and(|last| last.1 != event.1 && event.0 - last.2 <= TOLERANCE_US)
+            .is_some_and(|last| last.1 != event.1 && event.0.saturating_sub(last.2) <= TOLERANCE_US)
         {
             clean.pop();
             continue;
@@ -107,7 +163,10 @@ fn transition_offset(reference: &Clock, target: &Clock, c: &Control) -> Result<O
             let Some(offset) = a.checked_sub(b) else {
                 continue;
             };
-            if tried.iter().any(|t| (t - offset).abs() <= 2 * TOLERANCE_US) {
+            if tried
+                .iter()
+                .any(|t| t.abs_diff(offset) <= 2 * TOLERANCE_US as u64)
+            {
                 continue;
             }
             tried.push(offset);
@@ -132,8 +191,10 @@ fn transition_offset(reference: &Clock, target: &Clock, c: &Control) -> Result<O
             }
             let mut differences = Vec::with_capacity(left.len());
             for (l, r) in left.iter().zip(&right) {
-                let difference = l.0 - r.0;
-                if l.1 != r.1 || (difference - offset).abs() > TOLERANCE_US {
+                let Some(difference) = l.0.checked_sub(r.0) else {
+                    break;
+                };
+                if l.1 != r.1 || difference.abs_diff(offset) > TOLERANCE_US as u64 {
                     break;
                 }
                 differences.push(difference);
@@ -156,7 +217,7 @@ fn transition_offset(reference: &Clock, target: &Clock, c: &Control) -> Result<O
             if miss <= TOLERANCE_US
                 && !found
                     .iter()
-                    .any(|(f, _)| (f - median).abs() <= 2 * TOLERANCE_US)
+                    .any(|(f, _)| f.abs_diff(median) <= 2 * TOLERANCE_US as u64)
             {
                 found.push((median, miss));
             }
@@ -184,22 +245,36 @@ fn clocks(conn: &Connection, robot: &str, session: &str, c: &Control) -> Result<
     let mut output: Vec<Clock> = conn
         .prepare(&format!("SELECT t.source_id,min(t.source_time_us),max(t.source_time_us) FROM telemetry.robot_{robot} t WHERE t.source_id IN ({SESSION_SOURCES}) GROUP BY t.source_id ORDER BY t.source_id"))?
         .query_map(decoders, |r| {
-            Ok(Clock {
-                source: r.get(0)?,
-                start: r.get(1)?,
-                end: r.get(2)?,
-                ..Default::default()
-            })
+            Ok(Clock::new(r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<std::result::Result<_, _>>()?;
-    let mut evidence = BTreeMap::new();
     let mut statement = conn.prepare(&format!("SELECT f.id,f.name,f.declared_type,f.metadata,s.decoder FROM catalog.fields f JOIN catalog.sources s ON s.id=f.source_id WHERE s.id IN ({SESSION_SOURCES})"))?;
-    let mut rows = statement.query(decoders)?;
+    read_clocks(
+        conn,
+        &format!("telemetry.robot_{robot}"),
+        &mut output,
+        statement.query(decoders)?,
+        super::import::DECODER,
+        c,
+    )?;
+    Ok(output)
+}
+
+/// Both stores provide sources in ID order and their original field declarations.
+pub(super) fn read_clocks(
+    conn: &Connection,
+    telemetry: &str,
+    output: &mut [Clock],
+    mut rows: duckdb::Rows<'_>,
+    wpilog: &str,
+    c: &Control,
+) -> Result<()> {
+    let mut evidence = BTreeMap::new();
     while let Some(row) = rows.next()? {
         c.check()?;
         let (id, name, kind, decoder): (String, String, String, String) =
             (row.get(0)?, row.get(1)?, row.get(2)?, row.get(4)?);
-        let role = if decoder == super::import::DECODER {
+        let role = if decoder == wpilog {
             match (name.as_str(), kind.as_str()) {
                 ("/SystemStats/SystemTimeValid", "boolean") => Some(Evidence::TimeValid),
                 ("/SystemStats/EpochTimeMicros", "int64") => Some(Evidence::EpochTime),
@@ -228,7 +303,7 @@ fn clocks(conn: &Connection, robot: &str, session: &str, c: &Control) -> Result<
         }
     }
     if evidence.is_empty() {
-        return Ok(output);
+        return Ok(());
     }
     let fields = evidence
         .keys()
@@ -236,7 +311,7 @@ fn clocks(conn: &Connection, robot: &str, session: &str, c: &Control) -> Result<
         .collect::<Vec<_>>()
         .join(",");
     // Equal times keep file order, so a validity flag logged with its anchor still precedes it.
-    let mut statement = conn.prepare(&format!("SELECT t.source_id,t.source_sequence,t.source_time_us,t.field_id,t.value_boolean,t.value_bigint,t.value_varchar FROM telemetry.robot_{robot} t WHERE t.field_id IN ({fields}) ORDER BY t.source_id,t.source_time_us,t.source_sequence"))?;
+    let mut statement = conn.prepare(&format!("SELECT t.source_id,t.source_sequence,t.source_time_us,t.field_id,t.value_boolean,t.value_bigint,t.value_varchar FROM {telemetry} t WHERE t.field_id IN ({fields}) ORDER BY t.source_id,t.source_time_us,t.source_sequence"))?;
     let mut rows = statement.query([])?;
     let mut index = 0;
     while let Some(row) = rows.next()? {
@@ -294,7 +369,7 @@ fn clocks(conn: &Connection, robot: &str, session: &str, c: &Control) -> Result<
             }
         }
     }
-    for clock in &mut output {
+    for clock in output {
         // Each device reports the same edge a few milliseconds apart; the bus signal reports it once.
         let raw = if clock.has_bus {
             std::mem::take(&mut clock.bus_edges)
@@ -307,7 +382,56 @@ fn clocks(conn: &Connection, robot: &str, session: &str, c: &Control) -> Result<
             clock.contradictory || estimate.is_some_and(|(_, drift)| drift > ANCHOR_DRIFT_LIMIT_US);
         clock.epoch = estimate.filter(|_| !clock.conflict);
     }
-    Ok(output)
+    Ok(())
+}
+
+pub(super) struct Estimate {
+    pub(super) offset: Option<i64>,
+    pub(super) method: Option<&'static str>,
+    /// Largest measured disagreement. This cannot bound a shared systematic delay.
+    pub(super) residual: Option<i64>,
+    pub(super) warning: &'static str,
+}
+
+/// Match a pair of clocks and express the result in the reference's session time.
+pub(super) fn estimate(
+    clock: &Clock,
+    reference: Option<&Clock>,
+    reference_offset: i64,
+    c: &Control,
+) -> Result<Estimate> {
+    let unknown = |warning| Estimate {
+        offset: None,
+        method: None,
+        residual: None,
+        warning,
+    };
+    let Some(reference) = reference else {
+        return Ok(unknown("No matching clock evidence"));
+    };
+    let (delta, method, residual) = if clock.source == reference.source {
+        (Some(0), "source_reference", None)
+    } else if let (Some((a, a_drift)), Some((b, b_drift))) = (reference.epoch, clock.epoch) {
+        (b.checked_sub(a), "clock_anchor", Some(a_drift + b_drift))
+    } else if let Some((value, miss)) = transition_offset(reference, clock, c)? {
+        (Some(value), "state_transitions", Some(miss))
+    } else if clock.conflict || reference.conflict {
+        return Ok(unknown("Conflicting clock anchors"));
+    } else {
+        return Ok(unknown("No matching clock evidence"));
+    };
+    let offset = delta
+        .and_then(|d| reference_offset.checked_add(d))
+        .filter(|&o| clock.start.checked_add(o).is_some() && clock.end.checked_add(o).is_some());
+    if offset.is_none() {
+        return Ok(unknown("Clock offset exceeds supported range"));
+    }
+    Ok(Estimate {
+        offset,
+        method: Some(method),
+        residual,
+        warning: "",
+    })
 }
 
 pub(crate) fn recompute(conn: &Connection, session: &str, c: &Control) -> Result<()> {
@@ -347,44 +471,12 @@ pub(crate) fn recompute(conn: &Connection, session: &str, c: &Control) -> Result
         let source_key = source_keys
             .get(&clock.source)
             .ok_or_else(|| Error::new("invalid_catalog", "A source has no published name"))?;
-        let mut offset = None;
-        let mut method = None;
-        // Residual is the evidence's largest disagreement with the offset; uncertainty is the same
-        // measured spread. Neither bounds a systematic delay shared by both sources.
-        let mut residual = None;
-        let mut warning = "No matching clock evidence";
-        if let Some(reference) = reference {
-            if clock.source == reference.source {
-                offset = Some(0);
-                method = Some("source_reference");
-                warning = "";
-            } else if let (Some((a, a_drift)), Some((b, b_drift))) = (reference.epoch, clock.epoch)
-            {
-                offset = b.checked_sub(a);
-                method = offset.map(|_| "clock_anchor");
-                residual = offset.map(|_| a_drift + b_drift);
-                warning = if offset.is_some() {
-                    ""
-                } else {
-                    "Clock offset exceeds supported range"
-                };
-            } else if let Some((value, miss)) = transition_offset(reference, clock, c)? {
-                offset = Some(value);
-                method = Some("state_transitions");
-                residual = Some(miss);
-                warning = "";
-            } else if clock.conflict || reference.conflict {
-                warning = "Conflicting clock anchors";
-            }
-        }
-        if offset.is_some_and(|o| {
-            clock.start.checked_add(o).is_none() || clock.end.checked_add(o).is_none()
-        }) {
-            offset = None;
-            method = None;
-            residual = None;
-            warning = "Clock offset exceeds supported range";
-        }
+        let Estimate {
+            offset,
+            method,
+            residual,
+            warning,
+        } = estimate(clock, reference, 0, c)?;
         let evidence=json!({"anchors":clock.anchors,"transitions":clock.edges,"contradictory":clock.conflict}).to_string();
         conn.execute(
             "INSERT INTO catalog.alignments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -573,6 +665,30 @@ mod tests {
             edges: edges.to_vec(),
             ..Default::default()
         }
+    }
+    #[cfg(feature = "native-server")]
+    #[test]
+    fn pairing_uses_header_for_overlap_and_edges_for_precision() {
+        let c = Control::default();
+        let edges = [(5 * S, true), (20 * S, false), (24 * S, true)];
+        let mut wp = clock(0, 150 * S, &edges);
+        let mut other = clock(0, 150 * S, &edges);
+        let epoch = 1_773_505_450 * S;
+        wp.epoch = Some((epoch, 0));
+        assert!(
+            wp.same_capture(&other, None, Some(epoch + 2 * S), &c)
+                .unwrap()
+        );
+        assert!(
+            !wp.same_capture(&other, None, Some(epoch + 300 * S), &c)
+                .unwrap()
+        );
+        other.epoch = Some((epoch + 2 * S, 0));
+        assert!(!wp.same_capture(&other, None, None, &c).unwrap());
+        other.epoch = Some((epoch, 0));
+        assert!(wp.same_capture(&other, None, None, &c).unwrap());
+        other.conflict = true;
+        assert!(!wp.same_capture(&other, None, None, &c).unwrap());
     }
     #[test]
     fn anchors_take_the_smallest_delay_and_ignore_only_startup() {
