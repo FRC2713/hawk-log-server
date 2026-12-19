@@ -1,9 +1,5 @@
-//! Who may use a shared library over HTTP: personal tokens, and OAuth clients with
-//! the access and refresh tokens issued to them.
-//!
-//! Access lives in `access.sqlite` beside the catalog, not in DuckLake: tokens are
-//! refreshed every hour and must not wait behind an import or appear as snapshots.
-//! Only SHA-256 hashes of secrets are stored. The file never syncs to copies.
+//! Credentials live in access.sqlite so sign-in and token rotation can proceed
+//! during imports. Only secret hashes are stored. Credentials never leave the server.
 use super::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -45,8 +41,6 @@ pub struct IssuedToken {
 /// A verified bearer token.
 #[derive(Debug, Clone)]
 pub struct Bearer {
-    pub token_id: String,
-    pub subject: Option<String>,
     /// An OAuth grant has narrower permissions than a personal token.
     pub oauth: bool,
 }
@@ -99,7 +93,20 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-impl Library {
+#[derive(Clone)]
+pub struct AccessStore {
+    root: PathBuf,
+}
+
+impl AccessStore {
+    pub fn open(root: &Path) -> Result<Self> {
+        check_data_directory(root)?;
+        std::fs::create_dir_all(root)?;
+        Ok(Self {
+            root: root.canonicalize()?,
+        })
+    }
+
     fn access(&self) -> Result<Connection> {
         let conn = Connection::open(self.root.join(FILE))?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -108,7 +115,7 @@ impl Library {
         Ok(conn)
     }
 
-    /// A personal token for scripts, the plugin and copies. `subject` is the
+    /// A personal token for scripts, uploads and queries. `subject` is the
     /// signed-in person when created through the server's token page.
     pub fn create_token(&self, name: &str, subject: Option<&str>) -> Result<IssuedToken> {
         let secret = secret(BEARER_PREFIX);
@@ -162,14 +169,6 @@ impl Library {
         Ok(())
     }
 
-    /// The active personal or OAuth access token with this secret, if any.
-    pub fn verify_token(&self, secret: &str) -> Result<Option<Bearer>> {
-        if !secret.starts_with(BEARER_PREFIX) {
-            return Ok(None);
-        }
-        self.verify_token_hash(&hash(secret))
-    }
-
     /// For server sessions that keep only the digest after authentication.
     pub(crate) fn verify_token_hash(&self, digest: &str) -> Result<Option<Bearer>> {
         // Quack rechecks each query. A read should neither create a token
@@ -181,14 +180,12 @@ impl Library {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(conn
             .query_row(
-                "SELECT id,subject,kind='access' FROM tokens WHERE token_hash=? AND kind IN ('personal','access')
+                "SELECT kind='access' FROM tokens WHERE token_hash=? AND kind IN ('personal','access')
                  AND revoked_ms IS NULL AND (expires_ms IS NULL OR expires_ms>?)",
                 params![digest, now_ms()],
                 |r| {
                     Ok(Bearer {
-                        token_id: r.get(0)?,
-                        subject: r.get(1)?,
-                        oauth: r.get(2)?,
+                        oauth: r.get(0)?,
                     })
                 },
             )

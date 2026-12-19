@@ -34,3 +34,8 @@
 !/tests/fixtures/typed-collisions.hoot
 !/tests/fixtures/text-states.hoot
 !/tests/fixtures/can-fd-devices.hoot
+
+# Server credentials, originals and generated distributions
+access.sqlite*
+**/originals/
+/dist/

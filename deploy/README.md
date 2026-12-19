@@ -61,10 +61,7 @@ Edit `/etc/hawk-scope/serve.env`:
   suite's `HAWK_AUTH_PUBLIC_KEY_BASE64` into it (`base64 -d`), mode 644. It's the
   public half only.
 
-Use `HAWK_SCOPE_DATA=/var/lib/hawk-scope/logs` for a fresh library. The native
-server creates the directory. To replace a desktop sync deployment, leave its
-library intact, add the new setting, and import the original log files into
-the new library. Desktop backups and sync clients use a different format.
+Use `HAWK_SCOPE_DATA=/var/lib/hawk-scope/logs` for a fresh library. The server creates the directory on first use. Import original logs from the browser.
 
 ## 4. Connect the suite
 
@@ -105,8 +102,8 @@ Run `sudo hawk-scope-link` again to check the handshake. Open
 `https://scope.<domain>/` and sign in with Slack. Try **Import logs**, then
 check **Library** and **SQL**. **Tokens** creates a personal token for an
 event laptop. Set `HAWK_CLOUD_URL=https://scope.<domain>` and `HAWK_CLOUD_TOKEN`
-on the laptop, then start its native server to send recordings. See the
-[native server guide](../docs/native-server.md) for the upload flow.
+on the laptop, then start the server to send recordings. See the
+[server guide](../README.md) for the upload flow.
 
 Caddy requires a Suite session for the console, its assets, `/tokens` and
 `/oauth/authorize`. The same-origin browser API checks both the signed session

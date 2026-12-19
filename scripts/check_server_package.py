@@ -1,4 +1,4 @@
-"""Smoke-test a packaged native server with a disposable log library."""
+"""Smoke-test a packaged log server with a disposable log library."""
 import argparse
 import http.client
 import json
@@ -26,8 +26,10 @@ def running(app, data, env):
         assert message.startswith("Hawk log server http://127.0.0.1:"), message
         port = int(message.rsplit(":", 1)[1])
 
-        def request(path, body=None, expected=200, *, token=None):
+        def request(path, body=None, expected=200, *, token=None, browser=False):
             headers = {"Authorization": "Bearer " + token} if token else {}
+            if browser:
+                headers.update({"Origin": f"http://127.0.0.1:{port}", "X-Hawk-Scope": "browser"})
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
             try:
                 conn.request("GET" if body is None else "POST", path, body, headers)
@@ -91,10 +93,18 @@ def check(package, revision, check_remote):
             capture_output=True, text=True,
         )
         assert unsafe.returncode and "Suite sign-in" in unsafe.stderr, unsafe.stderr
+        with running(app, data, env) as request:
+            assert b'data-mode="local"' in request("/")
+            assert json.loads(request("/catalog", b"", browser=True))["entries"] == []
+            request("/catalog", b"", 401)
+            request("/manifest", b"[]", 401, browser=True)
+
         env.update(HAWK_NATIVE_TOKEN=token, HAWK_SCOPE_PUBLIC_URL="https://scope.test",
                    HAWK_SCOPE_SUITE_ISSUER="https://apps.suite.test/", HAWK_SCOPE_SUITE_TEAM="TTEST",
                    HAWK_SCOPE_SUITE_PUBLIC_KEY=str(FIXTURES / "suite/public-key.pem"))
         with running(app, data, env) as request:
+            assert b'data-mode="team"' in request("/")
+            request("/catalog", b"", 401, browser=True)
             assert json.loads(request("/health")) == {"status": "ok", "revision": revision}
             for asset in ("/", "/console.css", "/console.js", "/logs.js", "/preview.mjs"):
                 assert request(asset)
@@ -119,7 +129,7 @@ def check(package, revision, check_remote):
             assert json.loads(request("/catalog", b"", token=token))["entries"] == catalog["entries"]
             query = b"SELECT value_double FROM records ORDER BY source_time_us"
             assert json.loads(request("/query", query, token=token))["rows"] == [[1.0], [2.0]]
-    print("Packaged server passed listener, console, API, shutdown and restore checks.")
+    print("Packaged server passed local and team access, console, API, shutdown and restore checks.")
 
 
 if __name__ == "__main__":

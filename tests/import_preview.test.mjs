@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {preview,detectTeams} from '../src/native_server/preview.mjs';
+import {preview,detectTeams} from '../src/web/preview.mjs';
 
 function file(name,data,folder='event/') {
   return Object.assign(new Blob([data]),{name,webkitRelativePath:folder+name});

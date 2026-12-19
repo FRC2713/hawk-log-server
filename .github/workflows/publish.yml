@@ -40,22 +40,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
+          components: rustfmt
       - name: Name
         id: name
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
           echo "archive=hawk-scope-server-$version-${GITHUB_SHA::12}-linux-amd64" >> "$GITHUB_OUTPUT"
           echo "tag=server-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-      # Shared library tests also cover the desktop backend. Its extensions
-      # are test inputs only and are excluded from the native server archive.
-      - run: python scripts/package_runtime.py
-      - name: Server tests
-        run: |
-          cargo test --release --locked --no-default-features --features native-server --lib -- --test-threads=2
-          cargo test --release --locked --no-default-features --features native-server --bin hawk-log-server -- --test-threads=2
-          node --test tests/import_preview.test.mjs
-      - name: Build
-        run: cargo build --release --locked --no-default-features --features native-server --bin hawk-log-server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo fmt --check
+      - run: node --test tests/import_preview.test.mjs
+      - run: cargo test --release --locked -- --test-threads=2
+      - run: cargo build --release --locked
       - name: Check the glibc it needs
         run: |
           needed=$(objdump -T target/release/hawk-log-server | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
@@ -65,10 +63,8 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.archive }}
         run: |
-          # Packaging reads `cargo metadata --offline`, which needs every locked
-          # crate, including the desktop ones the server build skipped.
           cargo fetch --locked
-          python scripts/package_application.py --binary target/release/hawk-log-server --output "dist/$NAME" --include-deploy
+          python scripts/package_application.py --binary target/release/hawk-log-server --output "dist/$NAME"
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
           cd dist && sha256sum -- "$NAME.tar.gz" > SHA256SUMS && cat SHA256SUMS
       - name: Smoke test the packaged server
@@ -87,9 +83,31 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
 
+  server-windows:
+    runs-on: windows-2022
+    env:
+      HAWK_SCOPE_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.0
+      - run: cargo test --release --locked -- --test-threads=2
+      - run: cargo build --release --locked
+      - run: cargo fetch --locked
+      - run: python scripts/package_application.py --binary target/release/hawk-log-server.exe --output dist/windows
+      - run: python scripts/check_server_package.py dist/windows --revision "$env:GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hawk-log-server-windows
+          path: dist/windows/
+
   release:
     if: github.ref == 'refs/heads/main'
-    needs: server-linux
+    needs: [server-linux, server-windows]
     permissions:
       contents: write
     runs-on: ubuntu-22.04

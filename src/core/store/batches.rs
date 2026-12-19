@@ -1,0 +1,355 @@
+//! Keep the decoder's Arrow buffers for sequences, timestamps and values.
+//! Only the mapping from decoder IDs to catalog keys is local to the server.
+use super::*;
+use duckdb::arrow::{
+    array::{ArrayRef, AsArray, Int64Array, StringArray, StringBuilder},
+    datatypes::{DataType, Int64Type, UInt32Type},
+    record_batch::RecordBatch,
+};
+use std::collections::hash_map::Entry as Slot;
+
+const BATCH_ROWS: usize = 32 * 1024;
+
+fn batch<const N: usize>(columns: [(&str, ArrayRef); N]) -> Result<RecordBatch> {
+    RecordBatch::try_from_iter(columns).map_err(|e| Error::new("arrow", e))
+}
+
+impl Stats {
+    fn observe(&mut self, batch: &RecordBatch) {
+        let times = batch["source_time_us"].as_primitive::<Int64Type>();
+        if self.count == 0 {
+            self.start = times.value(0);
+            self.end = self.start;
+        }
+        for &time in times.values() {
+            self.start = self.start.min(time);
+            self.end = self.end.max(time);
+        }
+        self.count += batch.num_rows() as i64;
+    }
+}
+
+// Each batch has exactly one payload type. Let DuckDB fill the other ten
+// columns with NULL instead of constructing null arrays for each update.
+struct Samples<'a> {
+    conn: &'a Connection,
+    source: &'a str,
+    appenders: HashMap<&'static str, duckdb::Appender<'a>>,
+}
+
+impl<'a> Samples<'a> {
+    fn new(conn: &'a Connection, source: &'a str) -> Self {
+        Self {
+            conn,
+            source,
+            appenders: HashMap::new(),
+        }
+    }
+
+    fn append<'id>(
+        &mut self,
+        updates: &RecordBatch,
+        declared: &str,
+        ids: impl Iterator<Item = &'id str>,
+    ) -> Result<()> {
+        let column = payload_column(declared);
+        let appender = match self.appenders.entry(column) {
+            Slot::Occupied(e) => e.into_mut(),
+            Slot::Vacant(e) => e.insert(self.conn.appender_with_columns_to_catalog_and_db(
+                "samples",
+                "scope",
+                "telemetry",
+                &[
+                    "source_id",
+                    "field_id",
+                    "source_sequence",
+                    "source_time_us",
+                    column,
+                ],
+            )?),
+        };
+        let rows = updates.num_rows();
+        let mut fields = StringBuilder::with_capacity(rows, rows * 32);
+        for id in ids {
+            fields.append_value(id);
+        }
+        let sources = StringArray::from_iter_values(std::iter::repeat_n(self.source, rows));
+        appender.append_record_batch(batch([
+            ("source_id", Arc::new(sources) as ArrayRef),
+            ("field_id", Arc::new(fields.finish())),
+            ("source_sequence", updates["source_sequence"].clone()),
+            ("source_time_us", updates["source_time_us"].clone()),
+            (column, updates["value"].clone()),
+        ])?)?;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        for mut appender in self.appenders.into_values() {
+            appender.flush()?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn write_wpilog(
+    conn: &Connection,
+    source: &str,
+    bytes: &[u8],
+    c: &Control,
+) -> Result<Stats> {
+    let reader = DataLogReader::new(bytes);
+    // The stream retains all Start records, even those with no samples. Check
+    // admission before it can allocate a whole log's worth of declarations.
+    let mut ids = Vec::new();
+    let mut samples = 0;
+    for (n, item) in reader.records()?.enumerate() {
+        if n % BATCH_ROWS == 0 {
+            c.check()?;
+        }
+        let record = item?;
+        if record.is_start() {
+            if ids.len() == 65_536 {
+                return Err(Error::new(
+                    "invalid_upload",
+                    "The server supports up to 65,536 declarations per log.",
+                ));
+            }
+            ids.push(derived_id(&["field", source, &ids.len().to_string()]));
+        } else if !record.is_control() {
+            samples += 1;
+            if samples > 4_000_000 {
+                return Err(Error::new(
+                    "invalid_upload",
+                    "The server supports up to four million samples per WPILog.",
+                ));
+            }
+        }
+    }
+
+    let mut stats = Stats::default();
+    let mut writer = Samples::new(conn, source);
+    let mut stream = reader.arrow_batches(BATCH_ROWS)?;
+    while let Some(updates) = stream.next() {
+        c.check()?;
+        let updates = updates?;
+        let fields = stream.declarations();
+        let indices = updates["declaration_index"]
+            .as_primitive::<UInt32Type>()
+            .values();
+        let values = &updates["value"];
+        // Each metadata topic is read from a single value type. Within that
+        // type rows are in source order, even across declaration reuse.
+        match values.data_type() {
+            DataType::Utf8 => {
+                for (row, &i) in indices.iter().enumerate() {
+                    if metadata_topic(&fields[i as usize].name) == Some("EventName") {
+                        stats.identity.event =
+                            Some(values.as_string::<i32>().value(row).to_owned());
+                    }
+                }
+            }
+            DataType::Int64 => {
+                let integers = values.as_primitive::<Int64Type>().values();
+                for (&i, &v) in indices.iter().zip(integers) {
+                    let name = &fields[i as usize].name;
+                    match metadata_topic(name) {
+                        Some("MatchNumber") => stats.identity.number = Some(v),
+                        Some("MatchType") => stats.identity.kind = Some(v),
+                        _ => {}
+                    }
+                    if matches!(
+                        name.rsplit('/').next(),
+                        Some(
+                            "EpochTimeMicros"
+                                | "SystemTime"
+                                | "systemTime"
+                                | "UnixTime"
+                                | "unixTime"
+                        )
+                    ) {
+                        stats.recorded_year = stats.recorded_year.max(event::clock_year(v));
+                    }
+                }
+            }
+            _ => {}
+        }
+        writer.append(
+            &updates,
+            &fields[indices[0] as usize].type_name,
+            indices.iter().map(|&i| ids[i as usize].as_str()),
+        )?;
+        stats.observe(&updates);
+    }
+    writer.finish()?;
+    let mut fields = conn.appender("fields")?;
+    for (i, f) in stream.declarations().iter().enumerate() {
+        fields.append_row(params![
+            ids[i],
+            source,
+            f.name,
+            f.type_name,
+            f.metadata,
+            i64::from(f.entry),
+            i as i64
+        ])?;
+    }
+    fields.flush()?;
+    c.check()?;
+    Ok(stats)
+}
+
+// Text states repeat across millions of frames. Store the field and text
+// together so each sample needs just one key and the view needs one join.
+struct StringStates<'a> {
+    source: &'a str,
+    dictionary: duckdb::Appender<'a>,
+    samples: duckdb::Appender<'a>,
+    by_signal: HashMap<u32, HashMap<String, i64>>,
+    next: i64,
+    start: i64,
+}
+
+impl<'a> StringStates<'a> {
+    fn new(conn: &'a Connection, source: &'a str) -> Result<Self> {
+        let start = conn.query_row(
+            "SELECT coalesce(max(string_key), -1) + 1 FROM telemetry.string_keys",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(Self {
+            source,
+            dictionary: conn.appender_to_db("string_keys", "telemetry")?,
+            samples: conn.appender_to_db("hoot_strings", "telemetry")?,
+            by_signal: HashMap::new(),
+            next: start,
+            start,
+        })
+    }
+
+    // A log with free-form messages can have an unbounded vocabulary. Stop
+    // indexing at a batch boundary and send later text through the general
+    // writer. At most two batches' worth of distinct keys can accumulate.
+    fn accepting(&self) -> bool {
+        self.next - self.start < BATCH_ROWS as i64
+    }
+
+    fn append<'id>(
+        &mut self,
+        updates: &RecordBatch,
+        field: impl Fn(u32) -> &'id str,
+    ) -> Result<()> {
+        let raw = updates["raw_id"].as_primitive::<UInt32Type>().values();
+        let text = updates["value"].as_string::<i32>();
+        let mut keys = Vec::with_capacity(raw.len());
+        for (row, &id) in raw.iter().enumerate() {
+            let values = self.by_signal.entry(id).or_default();
+            let value = text.value(row);
+            let key = if let Some(&key) = values.get(value) {
+                key
+            } else {
+                let key = self.next;
+                self.dictionary
+                    .append_row(params![key, self.source, field(id), value])?;
+                values.insert(value.to_owned(), key);
+                self.next += 1;
+                key
+            };
+            keys.push(key);
+        }
+        self.samples.append_record_batch(batch([
+            ("string_key", Arc::new(Int64Array::from(keys)) as ArrayRef),
+            ("source_sequence", updates["source_sequence"].clone()),
+            ("source_time_us", updates["source_time_us"].clone()),
+        ])?)?;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.dictionary.flush()?;
+        self.samples.flush()?;
+        Ok(())
+    }
+}
+
+pub(super) fn write_hoot(
+    conn: &Connection,
+    source: &str,
+    bytes: &[u8],
+    c: &Control,
+) -> Result<Stats> {
+    let reader = hoot_polars::HootReader::with_options(
+        bytes,
+        hoot_polars::DecodeOptions {
+            tail_policy: hoot_polars::TailPolicy::Lenient,
+            ..Default::default()
+        },
+    )?;
+    save_hoot_header(conn, source, reader.header())?;
+    let report = reader.infer_schema()?;
+    // The store admits a single writer. Allocate compact double keys within
+    // the same transaction as the samples and their public field identities.
+    let base: i64 = conn.query_row(
+        "SELECT coalesce(max(field_key), -1) + 1 FROM telemetry.double_fields",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut fields = conn.appender("fields")?;
+    let mut dictionary = conn.appender_to_db("double_fields", "telemetry")?;
+    let mut signals = HashMap::new();
+    for (i, s) in report.schema.signals().enumerate() {
+        let id = derived_id(&["field", source, &i.to_string()]);
+        let metadata = serde_json::to_string(s).map_err(|e| Error::new("serialization", e))?;
+        fields.append_row(params![
+            id,
+            source,
+            s.name,
+            s.original_type,
+            metadata,
+            i64::from(s.raw_id),
+            i as i64
+        ])?;
+        let key = base + i as i64;
+        if s.original_type == "double" {
+            dictionary.append_row(params![key, source, id])?;
+        }
+        signals.insert(s.raw_id, (key, id, &s.original_type));
+    }
+    fields.flush()?;
+    dictionary.flush()?;
+    let mut writer = Samples::new(conn, source);
+    let mut strings = StringStates::new(conn, source)?;
+    let mut doubles = conn.appender_to_db("hoot_doubles", "telemetry")?;
+    let mut stats = Stats {
+        recorded_year: event::clock_year(reader.header().start_time_unix_seconds as i64),
+        ..Stats::default()
+    };
+    for updates in reader.arrow_batches(&report.schema, BATCH_ROWS)? {
+        c.check()?;
+        let updates = updates?;
+        let raw = updates["raw_id"].as_primitive::<UInt32Type>().values();
+        if updates["value"].data_type() == &DataType::Float64 {
+            let keys = Int64Array::from_iter_values(raw.iter().map(|id| signals[id].0));
+            doubles.append_record_batch(batch([
+                ("field_key", Arc::new(keys) as ArrayRef),
+                ("source_sequence", updates["source_sequence"].clone()),
+                ("source_time_us", updates["source_time_us"].clone()),
+                ("value_double", updates["value"].clone()),
+            ])?)?;
+        } else if updates["value"].data_type() == &DataType::Utf8 && strings.accepting() {
+            strings.append(&updates, |id| &signals[&id].1)?;
+        } else {
+            writer.append(
+                &updates,
+                signals[&raw[0]].2,
+                raw.iter().map(|id| signals[id].1.as_str()),
+            )?;
+        }
+        stats.observe(&updates);
+    }
+    doubles.flush()?;
+    strings.finish()?;
+    writer.finish()?;
+    c.check()?;
+    Ok(stats)
+}
