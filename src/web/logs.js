@@ -47,12 +47,56 @@ function table(id, columns, rows) {
   el(id).hidden = false;
 }
 
-async function post(path,body='',type='text/plain') {
+function requestHeaders(type) {
   const headers = {'Content-Type':type};
   if (mode==='local') headers['X-Hawk-Log-Server']='browser';
   if (mode==='bearer') headers.Authorization='Bearer '+token;
+  return headers;
+}
+
+async function post(path,body='',type='text/plain') {
+  const headers = requestHeaders(type);
   const response = await fetch(path,{method:'POST',headers,body,mode:'same-origin'});
-  if (response.status===401) {
+  return readResponse(response.status,await response.text(),response.statusText);
+}
+
+async function uploadLog(path,file,progress) {
+  if (file.size>128*1024*1024) throw Error('Choose a log up to 128 MiB.');
+  const type = 'application/octet-stream';
+  if (mode==='local') {
+    progress('Importing…');
+    return post(path,file,type);
+  }
+  const headers = requestHeaders(type);
+  let body = file;
+  if (/\.wpilog$/i.test(file.name) && file.size>=1024*1024 && typeof CompressionStream==='function') {
+    progress('Compressing…');
+    const stream = file.stream().pipeThrough(new CompressionStream('gzip'));
+    const compressed = await new Response(stream).blob();
+    if (compressed.size<file.size) {
+      body = compressed;
+      headers['Content-Encoding'] = 'gzip';
+    }
+  }
+  // Fetch does not expose upload progress. Track the bytes sent over the wire.
+  progress('Uploading…');
+  const response = await new Promise((resolve,reject)=>{
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST',path);
+    for (const [name,value] of Object.entries(headers)) xhr.setRequestHeader(name,value);
+    xhr.upload.onprogress = event=>{
+      if (event.lengthComputable && event.total) progress('Uploading '+Math.floor(100*event.loaded/event.total)+'%');
+    };
+    xhr.upload.onload = ()=>progress('Importing…');
+    xhr.onerror = ()=>reject(Error('Upload failed. Check your connection and retry.'));
+    xhr.onload = ()=>resolve(xhr);
+    xhr.send(body);
+  });
+  return readResponse(response.status,response.responseText,response.statusText);
+}
+
+function readResponse(status,text,statusText) {
+  if (status===401) {
     if (mode==='local') throw Error('Open the local address printed by the server and reload the page.');
     if (mode==='team') throw Error('Open Tokens to sign in again, then retry.');
     token = '';
@@ -60,8 +104,8 @@ async function post(path,body='',type='text/plain') {
     route();
     throw Error('Access denied. Check your token and reconnect.');
   }
-  if (!response.ok) throw Error(await response.text() || response.statusText);
-  return response.json();
+  if (status<200 || status>=300) throw Error(text || statusText);
+  return JSON.parse(text);
 }
 
 async function task(work,output='notice') {
@@ -321,11 +365,13 @@ el('upload').onsubmit = event => {
       const session = item.session.trim()||value('session');
       if (session) params.set('session',session);
       item.status.className = '';
-      item.status.textContent = 'Importing…';
-      message('uploaded','Importing '+(index+1)+' of '+pending.length+' · '+item.file.name);
+      const progress = text=>{
+        item.status.textContent = text;
+        message('uploaded',text+' · '+(index+1)+' of '+pending.length+' · '+item.file.name);
+      };
       item.status.scrollIntoView({block:'nearest'});
       try {
-        item.receipt = await post('/logs?'+params,item.file,'application/octet-stream');
+        item.receipt = await uploadLog('/logs?'+params,item.file,progress);
         item.status.textContent = item.receipt.duplicate ? 'Already imported' : 'Imported';
         item.error = '';
       } catch (error) {

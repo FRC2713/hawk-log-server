@@ -869,6 +869,7 @@ dependencies = [
  "chrono",
  "clap",
  "duckdb",
+ "flate2",
  "hoot-polars",
  "jsonwebtoken",
  "rusqlite",

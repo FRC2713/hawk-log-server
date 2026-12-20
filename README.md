@@ -221,7 +221,7 @@ All log endpoints accept POST with an Authorization bearer token or a verified s
 
 | Path | Request and response |
 |---|---|
-| /logs | Raw file body. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
+| /logs | Raw file body or a single gzip stream with `Content-Encoding: gzip`. Both the request body and the original must fit the 128 MiB limit. Hashes and stored files use the original bytes. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
 | /catalog | Empty body. Returns entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
 | /reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |
 | /metadata | JSON with entry containing edited details and expected containing the previous metadata object. Stale edits return 409. |

@@ -553,6 +553,78 @@ fn aligned_example_uses_one_clock_until_a_pair_is_available() {
     );
 }
 
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn gzip_upload_checks_decoded_size_and_integrity() {
+    let raw = [7; 4096];
+    let mut compressed = gzip(&raw);
+    assert_eq!(decode_upload(&compressed, raw.len()).unwrap(), raw);
+    assert_eq!(
+        decode_upload(&compressed, raw.len() - 1).unwrap_err().code,
+        "upload_too_large"
+    );
+    compressed.pop();
+    assert!(decode_upload(&compressed, raw.len()).is_err());
+    let mut extra = gzip(&raw);
+    extra.extend(gzip(b"more"));
+    assert!(decode_upload(&extra, raw.len()).is_err());
+}
+
+#[tokio::test]
+async fn gzip_upload_preserves_original_and_deduplicates_raw_retry() {
+    use tower::ServiceExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("input.wpilog");
+    fixture::fixture(&path, false);
+    let raw = fs::read(path).unwrap();
+    let router = App::new(
+        Store::open(root.path()).unwrap(),
+        auth::Auth::local(root.path(), TOKEN).unwrap(),
+        None,
+    )
+    .unwrap()
+    .router("");
+    let post = |encoding: Option<&str>, bytes: Vec<u8>| {
+        let mut req =
+            Request::post("/logs?robot=Test&filename=test.wpilog").header("authorization", AUTH);
+        if let Some(encoding) = encoding {
+            req = req.header("content-encoding", encoding);
+        }
+        router
+            .clone()
+            .oneshot(req.body(axum::body::Body::from(bytes)).unwrap())
+    };
+    assert_eq!(
+        post(Some("gzip, br"), raw.clone()).await.unwrap().status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        post(Some("gzip"), raw.clone()).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    for (encoding, body, duplicate) in
+        [(Some("GZip"), gzip(&raw), false), (None, raw.clone(), true)]
+    {
+        let response = post(encoding, body).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(receipt["duplicate"], duplicate);
+        let hash = receipt["sha256"].as_str().unwrap();
+        assert_eq!(
+            fs::read(root.path().join("originals").join(format!("{hash}.wpilog"))).unwrap(),
+            raw
+        );
+    }
+}
+
 #[tokio::test]
 async fn browser_upload_derives_the_session_and_exposes_read_only_recordings() {
     use tower::ServiceExt;

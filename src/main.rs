@@ -20,6 +20,7 @@ use axum::{
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use std::{
+    io::Read,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
@@ -295,8 +296,49 @@ async fn shutdown() {
 }
 
 async fn upload(State(app): State<App>, Query(info): Query<Upload>, req: Request) -> Response {
-    app.run(req, MAX_UPLOAD, move |db, bytes| db.upload(info, bytes))
-        .await
+    let mut encodings = req.headers().get_all("content-encoding").iter();
+    let gzip = match (encodings.next(), encodings.next()) {
+        (None, None) => false,
+        (Some(v), None) if v.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        (Some(v), None) if v.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+        _ => {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Send the original log or gzip.",
+            )
+                .into_response();
+        }
+    };
+    app.run(req, MAX_UPLOAD, move |db, bytes| {
+        if gzip {
+            db.upload(info, &decode_upload(bytes, MAX_UPLOAD)?)
+        } else {
+            db.upload(info, bytes)
+        }
+    })
+    .await
+}
+
+// Decode inside the blocking writer, before hashing or saving the original.
+fn decode_upload(bytes: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let invalid = || Error::new("invalid_upload", "Invalid gzip data. Retry the upload.");
+    let mut decoder = flate2::bufread::GzDecoder::new(bytes);
+    let mut original = Vec::new();
+    decoder
+        .by_ref()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut original)
+        .map_err(|_| invalid())?;
+    if original.len() > limit {
+        return Err(Error::new(
+            "upload_too_large",
+            "Choose a log up to 128 MiB.",
+        ));
+    }
+    if !decoder.into_inner().is_empty() {
+        return Err(invalid());
+    }
+    Ok(original)
 }
 
 async fn align(State(app): State<App>, req: Request) -> Response {
@@ -503,6 +545,7 @@ fn reply<T: Serialize>(result: Result<T>) -> Response {
         Ok(data) => Json(data).into_response(),
         Err(e) => {
             let status = match e.code.as_str() {
+                "upload_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
                 "assignment_conflict" => StatusCode::CONFLICT,
                 "not_found" => StatusCode::NOT_FOUND,
                 // The request body was received. A 408 can make the browser
