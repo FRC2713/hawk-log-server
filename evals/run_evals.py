@@ -52,7 +52,7 @@ def grade(question, text):
 def run_one(question, args, port, token):
     workspace = args.output / question['id']
     workspace.mkdir()
-    config = {'mcpServers': {'hawk-scope': {
+    config = {'mcpServers': {'hawk-log-server': {
         'type': 'http', 'url': f'http://127.0.0.1:{port}/mcp',
         'headers': {'Authorization': 'Bearer ' + token},
     }}}
@@ -62,9 +62,9 @@ def run_one(question, args, port, token):
         (work / 'mcp.json').write_text(json.dumps(config), encoding='utf-8')
         command = [args.claude, '-p', '--output-format', 'stream-json', '--verbose', '--model', args.model,
                    '--setting-sources', 'project', '--no-session-persistence', '--strict-mcp-config',
-                   '--mcp-config', str(work / 'mcp.json'), '--tools', '', '--allowedTools', 'mcp__hawk-scope']
+                   '--mcp-config', str(work / 'mcp.json'), '--tools', '', '--allowedTools', 'mcp__hawk-log-server']
         env = {k: v for k, v in os.environ.items() if not k.startswith('HAWK_')}
-        connection = 'Use only the Hawk Scope MCP tools to answer this telemetry question.'
+        connection = 'Use only the Hawk Log Server MCP tools to answer this telemetry question.'
         prompt = f"{connection}\n\n{question['question']}\n\n{INSTRUCTION}"
         started = time.monotonic()
         try:
@@ -92,7 +92,7 @@ def run_one(question, args, port, token):
         elif event.get('type') == 'result':
             final, cost, turns = event.get('result'), event.get('total_cost_usd'), event.get('num_turns')
     correct, answer = grade(question, final)
-    correct = correct and status == 0 and any(name.startswith("mcp__hawk-scope__") for name in tools)
+    correct = correct and status == 0 and any(name.startswith("mcp__hawk-log-server__") for name in tools)
     record = dict(id=question['id'], correct=correct, answer=answer, gold=question['gold'],
                   tool_calls=len(tools), budget=question['budget'], within_budget=len(tools) <= question['budget'], denied=denied,
                   tools=tools, seconds=seconds, cost_usd=cost, turns=turns, exit=status)
@@ -105,7 +105,7 @@ def run_one(question, args, port, token):
 @contextlib.contextmanager
 def server(binary):
     env = {k: v for k, v in os.environ.items() if not k.startswith('HAWK_')}
-    token = env['HAWK_NATIVE_TOKEN'] = secrets.token_hex(32)
+    token = env['HAWK_LOG_TOKEN'] = secrets.token_hex(32)
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
     with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
         [binary, '--data', tmp, '--port', '0'], env=env, stdout=subprocess.PIPE,
@@ -113,7 +113,7 @@ def server(binary):
     ) as proc:
         try:
             banner = proc.stdout.readline().strip()
-            if not banner.startswith('Hawk log server http://127.0.0.1:'):
+            if not banner.startswith('Hawk Log Server http://127.0.0.1:'):
                 raise RuntimeError('Test server did not start on loopback')
             yield int(banner.rsplit(':', 1)[1]), token
         finally:

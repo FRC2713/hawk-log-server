@@ -48,45 +48,45 @@ struct Options {
     auth: auth::Options,
     /// DuckDB worker threads shared by imports and queries.
     #[arg(
-        long, env = "HAWK_NATIVE_THREADS",
+        long, env = "HAWK_LOG_THREADS",
         default_value_t = DatabaseOptions::default().threads,
         value_parser = clap::value_parser!(u16).range(1..=1024)
     )]
     threads: u16,
     /// DuckDB buffer budget in MiB, shared across connections.
     #[arg(
-        long, env = "HAWK_NATIVE_MEMORY_MIB",
+        long, env = "HAWK_LOG_MEMORY_MIB",
         default_value_t = DatabaseOptions::default().memory_mib,
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     memory_mib: u32,
     /// Maximum temporary disk space for DuckDB in MiB.
     #[arg(
-        long, env = "HAWK_NATIVE_SPILL_MIB",
+        long, env = "HAWK_LOG_SPILL_MIB",
         default_value_t = DatabaseOptions::default().spill_mib,
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     spill_mib: u32,
     /// Concurrent browser and MCP reads.
     #[arg(
-        long, env = "HAWK_NATIVE_QUERY_SLOTS", default_value_t = DEFAULT_QUERY_SLOTS,
+        long, env = "HAWK_LOG_QUERY_SLOTS", default_value_t = DEFAULT_QUERY_SLOTS,
         value_parser = clap::value_parser!(u8).range(1..)
     )]
     query_slots: u8,
     /// Also accept read-only DuckDB clients on this loopback port.
-    #[arg(long, env = "HAWK_QUACK_PORT")]
+    #[arg(long, env = "HAWK_LOG_QUACK_PORT")]
     quack_port: Option<u16>,
     /// Maximum simultaneous connections when Quack is enabled.
     #[arg(
-        long, env = "HAWK_QUACK_CONNECTIONS", default_value_t = 16,
+        long, env = "HAWK_LOG_QUACK_CONNECTIONS", default_value_t = 16,
         value_parser = clap::value_parser!(u16).range(1..=i64::from(MAX_QUACK_CONNECTIONS))
     )]
     quack_connections: u16,
     /// Directory containing signed httpfs and quack extensions for DuckDB 2.0.0.
-    #[arg(long, requires = "quack_port", env = "HAWK_QUACK_EXTENSIONS")]
+    #[arg(long, requires = "quack_port", env = "HAWK_LOG_QUACK_EXTENSIONS")]
     quack_extensions: Option<PathBuf>,
-    /// Destination for a manual push. Set HAWK_CLOUD_TOKEN separately.
-    #[arg(long, env = "HAWK_CLOUD_URL")]
+    /// Destination for a manual push. Set HAWK_LOG_CLOUD_TOKEN separately.
+    #[arg(long, env = "HAWK_LOG_CLOUD_URL")]
     cloud: Option<String>,
     /// Write originals and a metadata manifest to a new directory, then exit.
     #[arg(long, conflicts_with = "restore_from")]
@@ -214,7 +214,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(to) = options.backup_to {
-        if !options.data.join("scope.duckdb").is_file() {
+        if !options.data.join(core::DATABASE_FILE).is_file() {
             return Err("No server database in the selected directory.".into());
         }
         println!(
@@ -226,7 +226,12 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let cloud = options
         .cloud
         .as_deref()
-        .map(|url| Remote::new(url, &std::env::var("HAWK_CLOUD_TOKEN").unwrap_or_default()))
+        .map(|url| {
+            Remote::new(
+                url,
+                &std::env::var("HAWK_LOG_CLOUD_TOKEN").unwrap_or_default(),
+            )
+        })
         .transpose()?;
     if !options.bind.is_loopback() && !options.auth.has_suite_config() {
         return Err("Configure Suite sign-in before listening outside loopback.".into());
@@ -263,7 +268,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         (Store::open_with_options(&options.data, database)?, None)
     };
     let app = App::with_query_slots(db, auth, cloud, options.query_slots)?;
-    println!("Hawk log server http://{}", listener.local_addr()?);
+    println!("Hawk Log Server http://{}", listener.local_addr()?);
     axum::serve(
         listener,
         app.router(&quack_uri)

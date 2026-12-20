@@ -1,0 +1,39 @@
+[Unit]
+Description=Back up the Hawk Log Server library to R2
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=hawk-log-server
+Group=hawk-log-server
+EnvironmentFile=/etc/hawk-log-server/serve.env
+EnvironmentFile=/etc/hawk-log-server/backup.env
+RuntimeDirectory=hawk-log-server-backup
+RuntimeDirectoryMode=0700
+# Only systemctl runs with elevated privileges. Resume the writer before R2
+# uploads, including when the snapshot fails. Leave a stopped server stopped.
+ExecStart=/bin/sh -ec 'if systemctl is-active --quiet hawk-log-server.service; then touch "$RUNTIME_DIRECTORY/resume"; fi'
+ExecStart=+/bin/sh -ec 'if test -f "$RUNTIME_DIRECTORY/resume"; then systemctl stop hawk-log-server.service; fi'
+ExecStart=/opt/hawk-log-server/current/deploy/backup.sh snapshot
+ExecStart=+/bin/sh -ec 'if test -f "$RUNTIME_DIRECTORY/resume"; then systemctl start hawk-log-server.service; fi'
+ExecStart=/opt/hawk-log-server/current/deploy/backup.sh upload
+ExecStopPost=+/bin/sh -ec 'if test -f "$RUNTIME_DIRECTORY/resume"; then systemctl start hawk-log-server.service; fi'
+ExecStopPost=/opt/hawk-log-server/current/deploy/backup.sh cleanup
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=4G
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/hawk-log-server

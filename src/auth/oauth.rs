@@ -2,7 +2,7 @@
 //!
 //! The Hawk suite gateway (Caddy with caddy-security) signs people in with Slack.
 //! It should guard exactly two paths, `/oauth/authorize` and `/tokens`, so people
-//! without a session are sent to sign in; Hawk Scope then checks the signed
+//! without a session are sent to sign in; Hawk Log Server then checks the signed
 //! session itself on those two pages ([`super::suite`]). Every other route here is
 //! public by design (discovery metadata, client registration, the token endpoint),
 //! and MCP requires a bearer token.
@@ -108,7 +108,7 @@ async fn resource_metadata(State(state): State<Arc<AuthState>>) -> Response {
         "resource": format!("{public}/mcp"),
         "authorization_servers": [public],
         "bearer_methods_supported": ["header"],
-        "resource_name": "Hawk Scope",
+        "resource_name": "Hawk Log Server",
     }))
     .into_response()
 }
@@ -302,7 +302,7 @@ async fn authorize_page(
         Ok(None) => {
             return problem(
                 StatusCode::BAD_REQUEST,
-                "This app isn't registered with Hawk Scope. Remove it and connect again.",
+                "This app isn't registered with Hawk Log Server. Remove it and connect again.",
             );
         }
         Err(error) => return problem(StatusCode::INTERNAL_SERVER_ERROR, &error.message),
@@ -366,7 +366,7 @@ async fn authorize_page(
     }
     page(
         StatusCode::OK,
-        "Allow access to Hawk Scope",
+        "Allow access to Hawk Log Server",
         &format!(
             r#"<p><strong>{client}</strong> wants to read and query the team's robot telemetry and save knowledge notes, as {subject}.</p>
 <p class="muted">You'll go back to {host}. You can remove access by disconnecting the app.</p>

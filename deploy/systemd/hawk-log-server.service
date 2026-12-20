@@ -1,19 +1,19 @@
 [Unit]
-Description=Hawk Scope log server
-Documentation=file:///opt/hawk-scope/current/deploy/README.md
+Description=Hawk Log Server
+Documentation=file:///opt/hawk-log-server/current/deploy/README.md
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-User=hawk-scope
-Group=hawk-scope
-EnvironmentFile=/etc/hawk-scope/serve.env
+User=hawk-log-server
+Group=hawk-log-server
+EnvironmentFile=/etc/hawk-log-server/serve.env
 # Require team sign-in even if serve.env was accidentally emptied. The server
 # checks the issuer, team and public key whenever a public URL is configured.
-ExecStartPre=/usr/bin/test -n "${HAWK_SCOPE_PUBLIC_URL}"
-ExecStartPre=/usr/bin/test "${HAWK_QUACK_PORT}" = 9494
-ExecStartPre=/usr/bin/test -d "${HAWK_QUACK_EXTENSIONS}"
-ExecStart=/opt/hawk-scope/current/hawk-log-server --data ${HAWK_SCOPE_DATA} --bind 127.0.0.1 --port 8787
+ExecStartPre=/usr/bin/test -n "${HAWK_LOG_PUBLIC_URL}"
+ExecStartPre=/usr/bin/test "${HAWK_LOG_QUACK_PORT}" = 9494
+ExecStartPre=/usr/bin/test -d "${HAWK_LOG_QUACK_EXTENSIONS}"
+ExecStart=/opt/hawk-log-server/current/hawk-log-server --data ${HAWK_LOG_DATA} --bind 127.0.0.1 --port 8787
 Restart=on-failure
 RestartSec=5
 # Allow the server to drain HTTP requests and stop Quack on SIGTERM.
@@ -34,7 +34,7 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-ReadWritePaths=/var/lib/hawk-scope
+ReadWritePaths=/var/lib/hawk-log-server
 
 [Install]
 WantedBy=multi-user.target

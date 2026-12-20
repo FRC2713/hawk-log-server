@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly Hawk Scope backup to R2
+Description=Nightly Hawk Log Server backup to R2
 
 [Timer]
 OnCalendar=*-*-* 03:30

@@ -58,7 +58,7 @@ impl Auth {
         if local_token.is_some_and(|t| t.len() < 16 || !t.bytes().all(|b| b.is_ascii_graphic())) {
             return Err(Error::new(
                 "invalid_token",
-                "Set HAWK_NATIVE_TOKEN to a random token of at least 16 printable ASCII characters without spaces.",
+                "Set HAWK_LOG_TOKEN to a random token of at least 16 printable ASCII characters without spaces.",
             ));
         }
         let public_url = public_url.map(crate::core::address).transpose()?;
@@ -77,7 +77,7 @@ impl Auth {
         {
             return Err(Error::new(
                 "invalid_token",
-                "Create a token with token create --name Laptop, set HAWK_NATIVE_TOKEN or configure team sign-in.",
+                "Create a token with token create --name Laptop, set HAWK_LOG_TOKEN or configure team sign-in.",
             ));
         }
         Ok(Self(Arc::new(AuthState {
@@ -120,7 +120,7 @@ impl Auth {
 /// Answers once the server is listening with its library open. The revision is the
 /// commit a release build came from, so a deployment can confirm what's running.
 async fn health() -> Response {
-    let revision = option_env!("HAWK_SCOPE_REVISION").unwrap_or("unknown");
+    let revision = option_env!("HAWK_LOG_REVISION").unwrap_or("unknown");
     Json(json!({"status": "ok", "revision": revision})).into_response()
 }
 /// Run quick access-store work (tokens, OAuth clients) on a blocking thread.
@@ -179,7 +179,9 @@ fn local_browser_request(request: &Request, port: u16) -> bool {
         && headers
             .get(header::ORIGIN)
             .is_some_and(|v| v == format!("http://{host}").as_str())
-        && headers.get("x-hawk-scope").is_some_and(|v| v == "browser")
+        && headers
+            .get("x-hawk-log-server")
+            .is_some_and(|v| v == "browser")
         && headers
             .get("sec-fetch-site")
             .is_none_or(|v| v == "same-origin")
@@ -226,7 +228,7 @@ async fn authorize(
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::to_owned);
     let Some(secret) = secret else {
-        return unauthorized(&state, "Sign in with a Hawk Scope token");
+        return unauthorized(&state, "Sign in with a Hawk Log Server token");
     };
     let key = crate::core::access::hash(&secret);
     if state.local_hash.as_ref() == Some(&key) {

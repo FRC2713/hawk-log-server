@@ -1,9 +1,9 @@
 #!/bin/sh
-# Download a Hawk Scope server release from GitHub and install it. Installed by
-# install.sh as /usr/local/sbin/hawk-scope-update.
+# Download a Hawk Log Server release from GitHub and install it. Installed by
+# install.sh as /usr/local/sbin/hawk-log-server-update.
 #
-#   sudo hawk-scope-update            the newest build of main
-#   sudo hawk-scope-update <commit>   the build of that commit, to roll back or pin
+#   sudo hawk-log-server-update            the newest build of main
+#   sudo hawk-log-server-update <commit>   the build of that commit, to roll back or pin
 #
 # Each push to main publishes the release server-<12-character commit> once its
 # tests pass. This checks the archive against the release's SHA256SUMS, installs it
@@ -11,7 +11,7 @@
 # /health reports the new commit.
 set -eu
 
-repo=FRC2713/hawk-scope
+repo=FRC2713/hawk-log-server
 
 die() { echo "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "Run this as root, for example with sudo."
@@ -28,7 +28,7 @@ case $# in
     wanted="a release for $commit"
     ;;
 *)
-    die "Use: hawk-scope-update [commit]"
+    die "Use: hawk-log-server-update [commit]"
     ;;
 esac
 
@@ -38,7 +38,7 @@ curl -fsSL --retry 3 -o "$work/SHA256SUMS" "$url/SHA256SUMS" ||
     die "Couldn't download $wanted. Check that main's Publish run for it finished: https://github.com/$repo/actions"
 [ "$(wc -l < "$work/SHA256SUMS")" -eq 1 ] || die "The release's SHA256SUMS should list one archive"
 name=$(awk '{sub(/^\*/, "", $2); print $2}' "$work/SHA256SUMS")
-echo "$name" | grep -Eqx 'hawk-scope-server-[0-9A-Za-z.]+-[0-9a-f]{12}-linux-amd64\.tar\.gz' ||
+echo "$name" | grep -Eqx 'hawk-log-server-[0-9A-Za-z.]+-[0-9a-f]{12}-linux-amd64\.tar\.gz' ||
     die "Unexpected archive name in SHA256SUMS: $name"
 top=${name%.tar.gz}
 revision=${top%-linux-amd64}
@@ -50,12 +50,12 @@ curl -fsSL --retry 3 -o "$work/$name" "$url/$name" || die "Couldn't download $na
 tar -xzf "$work/$name" -C "$work" "$top/deploy/install.sh"
 sh "$work/$top/deploy/install.sh" "$work/$name" "$work/SHA256SUMS"
 
-systemctl is-enabled --quiet hawk-scope.service 2>/dev/null || exit 0
+systemctl is-enabled --quiet hawk-log-server.service 2>/dev/null || exit 0
 for _ in $(seq 60); do
     if curl -fsS --max-time 2 http://127.0.0.1:8787/health 2>/dev/null | grep -q "\"revision\":\"$revision"; then
-        echo "Hawk Scope $revision is running."
+        echo "Hawk Log Server $revision is running."
         exit 0
     fi
     sleep 1
 done
-die "Hawk Scope $revision didn't answer within a minute. See: journalctl -u hawk-scope -n 100"
+die "Hawk Log Server $revision didn't answer within a minute. See: journalctl -u hawk-log-server -n 100"

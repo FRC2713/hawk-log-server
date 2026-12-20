@@ -104,7 +104,12 @@ fn reprocess_preserves_metadata_and_other_sources_and_checks_the_original() {
 
 #[test]
 fn backups_and_other_libraries_are_untouched_by_startup() {
-    for marker in ["catalog.sqlite", "lake.duckdb", "manifest.json"] {
+    for marker in [
+        "catalog.sqlite",
+        "lake.duckdb",
+        "manifest.json",
+        "other.duckdb",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(marker), b"sentinel").unwrap();
         let auth = auth::Options::default().open(dir.path(), 8787);

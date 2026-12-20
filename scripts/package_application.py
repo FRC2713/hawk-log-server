@@ -48,8 +48,8 @@ DEPLOY_FILES = (
     "README.md", "backup.env.example", "serve.env.example",
     "backup.sh", "install.sh", "link.sh", "update.sh",
     "nginx.conf", "nginx-wireguard.conf",
-    "systemd/hawk-scope.service", "systemd/hawk-scope-backup.service",
-    "systemd/hawk-scope-backup.timer",
+    "systemd/hawk-log-server.service", "systemd/hawk-log-server-backup.service",
+    "systemd/hawk-log-server-backup.timer",
 )
 # Hash the signed, uncompressed files so offline inputs use the same pins as downloads.
 EXTENSION_SHA256 = {
@@ -74,7 +74,7 @@ def bundle_extensions(destination, target, source):
         path = destination / f"{name}.duckdb_extension"
         if source is None:
             url = f"https://extensions.duckdb.org/{DUCKDB_VERSION}/{target}/{path.name}.gz"
-            request = urllib.request.Request(url, headers={"User-Agent": "Hawk-Scope DuckDB extension packager"})
+            request = urllib.request.Request(url, headers={"User-Agent": "Hawk-Log-Server DuckDB extension packager"})
             with urllib.request.urlopen(request, timeout=90) as response:
                 with gzip.GzipFile(fileobj=response) as stream, path.open("wb") as output:
                     shutil.copyfileobj(stream, output)
@@ -120,7 +120,7 @@ def copy_hoot_notices(hoot_source, output):
 def copy_guide(output, revision):
     guide = (ROOT / "README.md").read_text(encoding="utf-8")
     for directory in ("src", "tests", "evals"):
-        guide = guide.replace(f"]({directory}/", f"](https://github.com/FRC2713/hawk-scope/blob/{revision}/{directory}/")
+        guide = guide.replace(f"]({directory}/", f"](https://github.com/FRC2713/hawk-log-server/blob/{revision}/{directory}/")
     (output / "README.md").write_text(guide, encoding="utf-8")
 
 

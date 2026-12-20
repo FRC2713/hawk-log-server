@@ -236,7 +236,7 @@ impl Store {
         let originals = root.join("originals");
         std::fs::create_dir_all(&originals)?;
         let spill = Arc::new(tempfile::tempdir_in(root)?);
-        let path = root.join("scope.duckdb");
+        let path = root.join(DATABASE_FILE);
         let exists = path.exists();
         let mut conn = Connection::open(path)?;
         conn.execute_batch(&format!(
