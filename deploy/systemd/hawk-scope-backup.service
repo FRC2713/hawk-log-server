@@ -9,7 +9,17 @@ User=hawk-scope
 Group=hawk-scope
 EnvironmentFile=/etc/hawk-scope/serve.env
 EnvironmentFile=/etc/hawk-scope/backup.env
-ExecStart=/opt/hawk-scope/current/deploy/backup.sh
+RuntimeDirectory=hawk-scope-backup
+RuntimeDirectoryMode=0700
+# Only systemctl runs with elevated privileges. Resume the writer before R2
+# uploads, including when the snapshot fails. Leave a stopped server stopped.
+ExecStart=/bin/sh -ec 'if systemctl is-active --quiet hawk-scope.service; then touch "$RUNTIME_DIRECTORY/resume"; fi'
+ExecStart=+/bin/sh -ec 'if test -f "$RUNTIME_DIRECTORY/resume"; then systemctl stop hawk-scope.service; fi'
+ExecStart=/opt/hawk-scope/current/deploy/backup.sh snapshot
+ExecStart=+/bin/sh -ec 'if test -f "$RUNTIME_DIRECTORY/resume"; then systemctl start hawk-scope.service; fi'
+ExecStart=/opt/hawk-scope/current/deploy/backup.sh upload
+ExecStopPost=+/bin/sh -ec 'if test -f "$RUNTIME_DIRECTORY/resume"; then systemctl start hawk-scope.service; fi'
+ExecStopPost=/opt/hawk-scope/current/deploy/backup.sh cleanup
 Nice=10
 IOSchedulingClass=idle
 MemoryMax=4G

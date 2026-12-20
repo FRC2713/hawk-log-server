@@ -3,35 +3,47 @@
 #
 # Remote layout:
 #   originals/...            content-addressed log files, uploaded once, never changed
-#   snapshots/<UTC stamp>/   manifest.json, tables/ and history-recovery/ from one backup;
+#   snapshots/<UTC stamp>/   manifest.json from one backup;
 #                            COMPLETE is written last, so a snapshot without it is partial
 #
 # Old snapshots are removed by the bucket's lifecycle rule, not here.
-# Runs as the hawk-scope user from hawk-scope-backup.service. The backup holds the
-# library's write lock while it copies, so uploads to the server wait or report busy.
+# The systemd unit pauses the writer only for the local snapshot.
 set -eu
 
-: "${HAWK_SCOPE_LIBRARY:?Set HAWK_SCOPE_LIBRARY in /etc/hawk-scope/serve.env}"
+: "${HAWK_SCOPE_DATA:?Set HAWK_SCOPE_DATA in /etc/hawk-scope/serve.env}"
 : "${HAWK_SCOPE_BACKUP_REMOTE:?Set HAWK_SCOPE_BACKUP_REMOTE in /etc/hawk-scope/backup.env}"
 staging=${HAWK_SCOPE_BACKUP_STAGING:-/var/lib/hawk-scope/backup-staging}
+case $staging in /?*) ;; *) echo "HAWK_SCOPE_BACKUP_STAGING must be an absolute path" >&2; exit 2 ;; esac
+bin=$(dirname "$(readlink -f "$0")")/../hawk-log-server
+state=${RUNTIME_DIRECTORY:?Run through hawk-scope-backup.service}
+
+case ${1:-} in
+snapshot)
+    mkdir -p "$staging"
+    work=$(mktemp -d "$staging/backup-XXXXXXXX")
+    printf '%s\n' "$work" > "$state/work"
+    "$bin" --data "$HAWK_SCOPE_DATA" --backup-to "$work/snapshot"
+    exit 0
+    ;;
+upload)
+    if [ -f "$state/resume" ]; then unlink "$state/resume"; fi
+    work=$(cat "$state/work")
+    local_copy=$work/snapshot
+    test -f "$local_copy/manifest.json"
+    ;;
+cleanup)
+    if [ -f "$state/work" ]; then
+        work=$(cat "$state/work")
+        case $work in "$staging"/backup-????????) rm -rf -- "$work" ;; esac
+    fi
+    exit 0
+    ;;
+*) echo "Expected snapshot, upload or cleanup" >&2; exit 2 ;;
+esac
+
 remote=${HAWK_SCOPE_BACKUP_REMOTE%/}
 case $remote in *:) ;; *) remote=$remote/ ;; esac
-bin=$(dirname "$(readlink -f "$0")")/../hawk-scope
-case $staging in /?*) ;; *) echo "HAWK_SCOPE_BACKUP_STAGING must be an absolute path" >&2; exit 2 ;; esac
-
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-mkdir -p "$staging"
-# A previous run that failed may have left its copy behind.
-find "$staging" -mindepth 1 -maxdepth 1 -name 'backup-*' -exec rm -rf {} +
-local_copy=$staging/backup-$stamp
-
-echo "Backing up $HAWK_SCOPE_LIBRARY"
-# Errors come back on standard output as JSON; show them when the backup fails.
-if ! result=$("$bin" --library "$HAWK_SCOPE_LIBRARY" --json backup --destination "$local_copy"); then
-    echo "Backup failed: $result" >&2
-    exit 1
-fi
-
 echo "Uploading new originals"
 if [ -d "$local_copy/originals" ]; then
     rclone copy "$local_copy/originals" "${remote}originals" --ignore-existing --stats-one-line --stats 5m
@@ -39,5 +51,4 @@ fi
 echo "Uploading snapshot $stamp"
 rclone copy "$local_copy" "${remote}snapshots/$stamp" --exclude '/originals/**' --stats-one-line --stats 5m
 echo "$stamp" | rclone rcat "${remote}snapshots/$stamp/COMPLETE"
-rm -rf "$local_copy"
 echo "Backup $stamp finished"

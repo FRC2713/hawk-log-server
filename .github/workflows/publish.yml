@@ -8,10 +8,11 @@ name: Publish
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -22,6 +23,9 @@ jobs:
     # Ubuntu 22.04 or later. Keep a standard runner: they're free for public
     # repositories, larger runners aren't.
     runs-on: ubuntu-22.04
+    outputs:
+      archive: ${{ steps.name.outputs.archive }}
+      tag: ${{ steps.name.outputs.tag }}
     env:
       HAWK_SCOPE_REVISION: ${{ github.sha }}
     steps:
@@ -32,56 +36,100 @@ jobs:
       - name: Native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev
+          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev rclone nginx
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
+          components: rustfmt
       - name: Name
         id: name
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
           echo "archive=hawk-scope-server-$version-${GITHUB_SHA::12}-linux-amd64" >> "$GITHUB_OUTPUT"
           echo "tag=server-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-      - run: python scripts/package_runtime.py
-      - name: Server tests
-        run: cargo test --locked --no-default-features --features server --lib
-      - name: Build
-        run: cargo build --release --locked --no-default-features --features server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo fmt --check
+      - run: node --test tests/import_preview.test.mjs
+      - run: python -m pip install duckdb==2.0.0
+      - run: python -m unittest discover -s tests -p test_package_server.py -v
+      - run: cargo test --release --locked -- --test-threads=2
+      - run: cargo build --release --locked
+      - run: python evals/run_evals.py --binary target/release/hawk-log-server
       - name: Check the glibc it needs
         run: |
-          needed=$(objdump -T target/release/hawk-scope | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          needed=$(objdump -T target/release/hawk-log-server | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
           echo "Needs $needed"
           [ "$(printf '%s\nGLIBC_2.35\n' "$needed" | sort -V | tail -n 1)" = GLIBC_2.35 ]
       - name: Package
         env:
           NAME: ${{ steps.name.outputs.archive }}
         run: |
-          # Packaging reads `cargo metadata --offline`, which needs every locked
-          # crate, including the desktop ones the server build skipped.
           cargo fetch --locked
-          python scripts/package_application.py --binary target/release/hawk-scope --output "dist/$NAME" --include-deploy
+          python scripts/package_application.py --binary target/release/hawk-log-server --output "dist/$NAME"
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
           cd dist && sha256sum -- "$NAME.tar.gz" > SHA256SUMS && cat SHA256SUMS
       - name: Smoke test the packaged server
         env:
           NAME: ${{ steps.name.outputs.archive }}
         run: |
-          app="$PWD/dist/$NAME/hawk-scope"
-          library="$RUNNER_TEMP/library"
-          "$app" --library "$library" --json robot create --name Smoke --season 2026 --team 2713 >/dev/null
-          HAWK_SCOPE_LIBRARY="$library" HAWK_SCOPE_LISTEN=127.0.0.1:8750 "$app" serve &
-          server=$!
-          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8750/health && break; sleep 1; done
-          curl -fsS http://127.0.0.1:8750/health | grep -q "\"revision\":\"$GITHUB_SHA\""
-          kill -TERM "$server"
-          wait "$server"
+          tar -C "$RUNNER_TEMP" -xzf "dist/$NAME.tar.gz"
+          python scripts/check_server_package.py "$RUNNER_TEMP/$NAME" --revision "$GITHUB_SHA" --check-remote
+          python scripts/check_quack.py "$RUNNER_TEMP/$NAME/hawk-log-server" --nginx /usr/sbin/nginx
+          python scripts/benchmark_season.py "$RUNNER_TEMP/$NAME/hawk-log-server" --matches 2 --ticks 1000 --clients 4 --rounds 1
           for script in "dist/$NAME"/deploy/*.sh; do sh -n "$script"; done
-      - name: Release
+      - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main'
+        with:
+          name: server-release
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  server-windows:
+    runs-on: windows-2022
+    env:
+      HAWK_SCOPE_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.0
+      - run: python -m pip install duckdb==2.0.0
+      - run: python -m unittest discover -s tests -p test_package_server.py -v
+      - run: cargo test --release --locked -- --test-threads=2
+      - run: cargo build --release --locked
+      - run: cargo fetch --locked
+      - run: python scripts/package_application.py --binary target/release/hawk-log-server.exe --output dist/windows
+      - run: python scripts/check_server_package.py dist/windows --revision "$env:GITHUB_SHA"
+      - run: python scripts/check_quack.py dist/windows/hawk-log-server.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hawk-log-server-windows
+          path: dist/windows/
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [server-linux, server-windows]
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-release
+          path: dist
+      - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: ${{ steps.name.outputs.archive }}
-          TAG: ${{ steps.name.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          NAME: ${{ needs.server-linux.outputs.archive }}
+          TAG: ${{ needs.server-linux.outputs.tag }}
         run: |
           gh release create "$TAG" "dist/$NAME.tar.gz" dist/SHA256SUMS \
             --target "$GITHUB_SHA" --latest --title "Server ${GITHUB_SHA::12}" \

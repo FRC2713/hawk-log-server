@@ -12,7 +12,6 @@
 set -eu
 
 repo=FRC2713/hawk-scope
-config=/etc/hawk-scope
 
 die() { echo "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "Run this as root, for example with sudo."
@@ -52,10 +51,8 @@ tar -xzf "$work/$name" -C "$work" "$top/deploy/install.sh"
 sh "$work/$top/deploy/install.sh" "$work/$name" "$work/SHA256SUMS"
 
 systemctl is-enabled --quiet hawk-scope.service 2>/dev/null || exit 0
-listen=$(sed -n 's/^HAWK_SCOPE_LISTEN=//p' "$config/serve.env" | tail -n 1)
-port=${listen##*:}
 for _ in $(seq 60); do
-    if curl -fsS "http://127.0.0.1:${port:-8750}/health" 2>/dev/null | grep -q "\"revision\":\"$revision"; then
+    if curl -fsS --max-time 2 http://127.0.0.1:8787/health 2>/dev/null | grep -q "\"revision\":\"$revision"; then
         echo "Hawk Scope $revision is running."
         exit 0
     fi

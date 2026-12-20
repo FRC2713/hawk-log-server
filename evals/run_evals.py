@@ -1,34 +1,25 @@
-"""Ask headless Claude Code the eval questions in three modes and grade the answers.
-
-Modes: local (skill + CLI), remote (skill helpers against `serve`, no CLI given) and
-mcp (only the server's /mcp tools, as claude.ai would see them). Each run gets a fresh
-workspace with no gold answers in it. Results land in the output directory.
-"""
+"""Check the six reference answers over MCP, optionally grade a live Claude Code run."""
 import argparse
+import contextlib
+import http.client
 import json
 import os
-import re
-import shutil
-import socket
-import subprocess
-import sys
-import time
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlencode
 
-ROOT = Path(__file__).resolve().parents[1]
+from fixtures import SESSIONS, wpilog
+
 QUESTIONS = json.loads((Path(__file__).parent / 'questions.json').read_text(encoding='utf-8'))
 INSTRUCTION = ('End your reply with one line: ANSWER: <json>, where <json> is {"value": ...} '
                'holding a number, true or false, a session label, or "not_available" when the '
                'data can\'t answer the question. For a comparison, also include "difference".')
-SKILL_TOOLS = ['Bash(python *)', 'Bash(python3 *)', 'Bash(py *)', 'Read', 'Glob', 'Grep', 'Skill']
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
 
 
 def grade(question, text):
@@ -39,10 +30,12 @@ def grade(question, text):
         answer = json.loads(found[-1])
     except json.JSONDecodeError:
         return False, found[-1]
+    if not isinstance(answer, dict):
+        return False, answer
     value, gold = answer.get('value'), question['gold']
     try:
         if question['check'] == 'number':
-            return abs(float(value) - gold['value']) <= question['tolerance'], answer
+            return not isinstance(value, bool) and abs(float(value) - gold['value']) <= question['tolerance'], answer
         if question['check'] == 'boolean':
             return value is gold['value'], answer
         if question['check'] == 'not_available':
@@ -55,41 +48,35 @@ def grade(question, text):
     raise ValueError(question['check'])
 
 
-def run_one(mode, question, args, server, token, python_dir):
-    workspace = args.output / mode / question['id']
-    workspace.mkdir(parents=True)
-    command = [args.claude, '-p', '--output-format', 'stream-json', '--verbose', '--model', args.model,
-               '--setting-sources', 'project', '--no-session-persistence', '--strict-mcp-config']
-    env = {**os.environ, 'PATH': python_dir + os.pathsep + os.environ['PATH']}
-    env.pop('HAWK_SCOPE_TOKEN', None)
-    if mode == 'mcp':
-        config = {'mcpServers': {'hawk-scope': {'type': 'http', 'url': server + '/mcp',
-                                                'headers': {'Authorization': 'Bearer ' + token}}}}
-        (workspace / 'mcp.json').write_text(json.dumps(config), encoding='utf-8')
-        command += ['--mcp-config', str(workspace / 'mcp.json'), '--tools', '',
-                    '--allowedTools', 'mcp__hawk-scope']
-        connection = 'Use the Hawk Scope connector for the team\'s robot telemetry.'
-    else:
-        shutil.copytree(ROOT / 'skills/hawk-scope', workspace / '.claude/skills/hawk-scope',
-                        ignore=shutil.ignore_patterns('__pycache__'))
-        command += ['--tools', 'Bash,Read,Write,Edit,Glob,Grep,Skill', '--permission-mode', 'acceptEdits',
-                    '--allowedTools', *SKILL_TOOLS]
-        if mode == 'local':
-            connection = f'Hawk Scope CLI: {args.cli.resolve()}\nLibrary: {args.library.resolve()}'
-        else:
-            connection = f'Hawk Scope shared server: {server} (token in HAWK_SCOPE_TOKEN)'
-            env['HAWK_SCOPE_TOKEN'] = token
-    prompt = f"{connection}\n\n{question['question']}\n\n{INSTRUCTION}"
-    started = time.monotonic()
-    try:
-        result = subprocess.run(command, input=prompt, cwd=workspace, env=env, capture_output=True,
-                                text=True, encoding='utf-8', timeout=args.timeout)
-        stdout, status = result.stdout, result.returncode
-        (workspace / 'stderr.txt').write_text(result.stderr, encoding='utf-8')
-    except subprocess.TimeoutExpired as error:
-        stdout, status = error.stdout or '', 'timeout'
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode('utf-8', 'replace')
+
+def run_one(question, args, port, token):
+    workspace = args.output / question['id']
+    workspace.mkdir()
+    config = {'mcpServers': {'hawk-scope': {
+        'type': 'http', 'url': f'http://127.0.0.1:{port}/mcp',
+        'headers': {'Authorization': 'Bearer ' + token},
+    }}}
+    # Run outside the repository so project skills and gold answers are invisible.
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / 'mcp.json').write_text(json.dumps(config), encoding='utf-8')
+        command = [args.claude, '-p', '--output-format', 'stream-json', '--verbose', '--model', args.model,
+                   '--setting-sources', 'project', '--no-session-persistence', '--strict-mcp-config',
+                   '--mcp-config', str(work / 'mcp.json'), '--tools', '', '--allowedTools', 'mcp__hawk-scope']
+        env = {k: v for k, v in os.environ.items() if not k.startswith('HAWK_')}
+        connection = 'Use only the Hawk Scope MCP tools to answer this telemetry question.'
+        prompt = f"{connection}\n\n{question['question']}\n\n{INSTRUCTION}"
+        started = time.monotonic()
+        try:
+            result = subprocess.run(command, input=prompt, cwd=work, env=env, capture_output=True,
+                                    text=True, encoding='utf-8', timeout=args.timeout)
+            stdout, status = result.stdout, result.returncode
+            (workspace / 'stderr.txt').write_text(result.stderr.replace(token, "[redacted]"), encoding='utf-8')
+        except subprocess.TimeoutExpired as error:
+            stdout, status = error.stdout or '', 'timeout'
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode('utf-8', 'replace')
+    stdout = stdout.replace(token, "[redacted]")
     seconds = round(time.monotonic() - started, 1)
     (workspace / 'transcript.jsonl').write_text(stdout, encoding='utf-8')
     tools, denied, final, cost, turns = [], 0, None, None, None
@@ -105,68 +92,132 @@ def run_one(mode, question, args, server, token, python_dir):
         elif event.get('type') == 'result':
             final, cost, turns = event.get('result'), event.get('total_cost_usd'), event.get('num_turns')
     correct, answer = grade(question, final)
-    record = dict(mode=mode, id=question['id'], correct=correct, answer=answer, gold=question['gold'],
+    correct = correct and status == 0 and any(name.startswith("mcp__hawk-scope__") for name in tools)
+    record = dict(id=question['id'], correct=correct, answer=answer, gold=question['gold'],
                   tool_calls=len(tools), budget=question['budget'], within_budget=len(tools) <= question['budget'], denied=denied,
                   tools=tools, seconds=seconds, cost_usd=cost, turns=turns, exit=status)
     (workspace / 'result.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
-    print(f"{mode:6} {question['id']:18} {'PASS' if correct else 'FAIL'} calls={len(tools):3} "
+    print(f"Claude {question['id']:18} {'PASS' if correct else 'FAIL'} calls={len(tools):3} "
           f"budget={question['budget']} denied={denied} {seconds}s ${cost}", flush=True)
     return record
 
 
+@contextlib.contextmanager
+def server(binary):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('HAWK_')}
+    token = env['HAWK_NATIVE_TOKEN'] = secrets.token_hex(32)
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+    with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
+        [binary, '--data', tmp, '--port', '0'], env=env, stdout=subprocess.PIPE,
+        text=True, creationflags=flags,
+    ) as proc:
+        try:
+            banner = proc.stdout.readline().strip()
+            if not banner.startswith('Hawk log server http://127.0.0.1:'):
+                raise RuntimeError('Test server did not start on loopback')
+            yield int(banner.rsplit(':', 1)[1]), token
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGTERM)
+                try:
+                    proc.wait(20)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    raise
+            if proc.returncode:
+                raise RuntimeError(f'Test server exited with {proc.returncode}')
+
+
+def check_answers(port, token):
+    def post(path, data):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        try:
+            headers = {'Authorization': 'Bearer ' + token}
+            if isinstance(data, dict):
+                headers['Content-Type'] = 'application/json'
+                data = json.dumps(data)
+            conn.request('POST', path, data, headers)
+            response = conn.getresponse()
+            body = response.read()
+            if response.status != 200:
+                raise RuntimeError(f'{path}: HTTP {response.status}: {body[:250]!r}')
+            return json.loads(body)
+        finally:
+            conn.close()
+
+    def tool(name, **arguments):
+        result = post('/mcp', {'id': 1, 'jsonrpc': '2.0', 'method': 'tools/call',
+                               'params': {'name': name, 'arguments': arguments}})['result']
+        reply = json.loads(result['content'][0]['text'])
+        if result['isError'] or not reply['data']['complete']:
+            raise RuntimeError(f'{name} failed or returned incomplete results: {reply}')
+        return reply['data']['rows']
+
+    def query(sql):
+        return tool('query', sql=sql)
+
+    for (robot, session), values in SESSIONS.items():
+        params = urlencode(dict(robot=robot, season=robot[-4:], session=session, filename=session+'.wpilog'))
+        post('/logs?' + params, wpilog(values))
+
+    robot, = [row[0] for row in tool('list_robots') if row[1] == 'Hawk 2026']
+    sources = {row[1]: row[4] for row in tool('discover', robot=robot)}
+    q12, q27 = sources['Qual 12'], sources['Qual 27']
+    shooter, = tool('find_fields', robot=robot, text='shooter speed')
+    if shooter[0] != '/Flywheel/VelocityRPS':
+        raise ValueError('FRC synonym search did not identify the flywheel')
+    peak = query(f"SELECT max(value_double) FROM records WHERE source_id='{q12}' AND name='{shooter[0]}'")
+    battery = "name='/SystemStats/BatteryVoltage'"
+    enabled = "name='/DriverStation/Enabled'"
+    below = query(f"""WITH samples AS (
+        SELECT value_double, lead(source_time_us) OVER (ORDER BY source_time_us) - source_time_us AS dt
+        FROM records WHERE source_id='{q27}' AND {battery})
+        SELECT sum(dt)/1000000.0 FROM samples WHERE value_double<11""")
+    count = query(f"""WITH changes AS (
+        SELECT value_boolean, lag(value_boolean) OVER (ORDER BY source_time_us) AS previous
+        FROM records WHERE source_id='{q12}' AND {enabled})
+        SELECT count(*) FROM changes WHERE value_boolean AND NOT previous""")
+    means = query(f"""SELECT session, avg(value_double) FROM records
+        WHERE source_id IN ('{q12}','{q27}') AND {battery}
+        GROUP BY session ORDER BY avg(value_double) DESC""")
+    state = query(f"""SELECT value_boolean FROM records WHERE source_id='{q12}' AND {enabled}
+        AND source_time_us<=45000000 ORDER BY source_time_us DESC, source_sequence DESC LIMIT 1""")
+    missing = tool('find_fields', robot=robot, text='elevator height')
+    answers = {
+        'max_shooter': {'value': peak[0][0]},
+        'low_battery_time': {'value': below[0][0]},
+        'enable_count': {'value': int(count[0][0])},
+        'compare_battery': {'value': means[0][0], 'difference': means[0][1] - means[1][1]},
+        'enabled_at': {'value': state[0][0]},
+        'missing_field': {'value': 'not_available' if not missing else missing},
+    }
+    for question in QUESTIONS:
+        answer = answers[question['id']]
+        if not grade(question, 'ANSWER: ' + json.dumps(answer))[0]:
+            raise ValueError(f"Incorrect answer for {question['id']}: {answer}")
+        print(f"MCP {question['id']}: PASS {answer}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cli', required=True, type=Path)
-    parser.add_argument('--library', required=True, type=Path)
-    parser.add_argument('--output', required=True, type=Path, help='New directory for results')
-    parser.add_argument('--modes', default='local,remote,mcp')
-    parser.add_argument('--questions', help='Comma-separated question ids; all by default')
+    parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--agent', action='store_true', help='Also run Claude Code using your signed-in account')
+    parser.add_argument('--output', type=Path, help='New directory for live transcripts and scores')
     parser.add_argument('--model', default='sonnet')
-    parser.add_argument('--claude', default=shutil.which('claude') or 'claude')
-    parser.add_argument('--parallel', type=int, default=3)
-    parser.add_argument('--timeout', type=int, default=900)
+    parser.add_argument('--claude', default=shutil.which('claude.exe') or shutil.which('claude') or 'claude')
+    parser.add_argument('--timeout', type=int, default=300)
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=False)
-    wanted = set(args.questions.split(',')) if args.questions else None
-    questions = [q for q in QUESTIONS if not wanted or q['id'] in wanted]
-    modes = args.modes.split(',')
-    token = None
-    server = None
-    process = None
-    if {'remote', 'mcp'} & set(modes):
-        created = subprocess.run([str(args.cli), '--library', str(args.library), 'token', 'create',
-                                  '--name', 'evals'], capture_output=True, text=True, check=True)
-        token = json.loads(created.stdout)['data']['secret']
-        server = f'http://127.0.0.1:{free_port()}'
-        process = subprocess.Popen([str(args.cli), '--library', str(args.library), 'serve', '--listen',
-                                    server.removeprefix('http://')],
-                                   stdout=subprocess.DEVNULL, stderr=open(args.output / 'server.log', 'w'))
-        for _ in range(150):
-            try:
-                urllib.request.urlopen(server + '/.well-known/oauth-protected-resource', timeout=1).read()
-                break
-            except OSError:
-                time.sleep(0.2)
-    python_dir = str(Path(sys.executable).parent)
-    try:
-        with ThreadPoolExecutor(args.parallel) as pool:
-            jobs = [pool.submit(run_one, m, q, args, server, token, python_dir) for q in questions for m in modes]
-            records = [j.result() for j in jobs]
-    finally:
-        if process:
-            process.terminate()
-            process.wait(timeout=30)
-    summary = {}
-    for mode in modes:
-        mine = [r for r in records if r['mode'] == mode]
-        summary[mode] = dict(passed=sum(r['correct'] for r in mine), total=len(mine),
-                             within_budget=sum(r['within_budget'] for r in mine),
-                             denied=sum(r['denied'] for r in mine),
-                             median_calls=sorted(r['tool_calls'] for r in mine)[len(mine) // 2],
-                             cost_usd=round(sum(r['cost_usd'] or 0 for r in mine), 2))
-    (args.output / 'results.json').write_text(json.dumps(dict(model=args.model, summary=summary,
-                                                              runs=records), indent=2), encoding='utf-8')
-    print(json.dumps(summary, indent=2))
+    if args.agent:
+        if not args.output:
+            parser.error('--agent requires --output')
+        args.output.mkdir(parents=True, exist_ok=False)
+    with server(args.binary.resolve(strict=True)) as (port, token):
+        check_answers(port, token)
+        if args.agent:
+            results = [run_one(q, args, port, token) for q in QUESTIONS]
+            (args.output / 'results.json').write_text(json.dumps(results, indent=2), encoding='utf-8')
+            if not all(result['correct'] for result in results):
+                raise SystemExit(1)
 
 
 if __name__ == '__main__':

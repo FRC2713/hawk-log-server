@@ -1,29 +1,12 @@
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 pub mod access;
-pub mod alignment;
-pub mod alignment_candidates;
-pub mod field_search;
-pub mod history;
-pub mod import;
-pub mod knowledge;
-pub mod locking;
-pub mod maintenance;
-pub mod mappings;
-pub mod names;
-mod publication;
 pub mod query;
-pub mod recovery;
-pub mod storage;
-pub mod sync;
-pub use storage::Library;
+pub mod store;
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct Error {
@@ -79,12 +62,11 @@ impl From<wpilog_polars::error::WpilogError> for Error {
         Self::new("decode", e)
     }
 }
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Control {
-    pub cancelled: Arc<AtomicBool>,
-    pub deadline: Instant,
-    pub timeout: Duration,
+    deadline: Instant,
 }
+
 impl Default for Control {
     fn default() -> Self {
         Self::new(Duration::from_secs(120))
@@ -92,27 +74,12 @@ impl Default for Control {
 }
 impl Control {
     pub fn new(timeout: Duration) -> Self {
-        Self::try_new(timeout).expect("Control timeout must fit the platform clock")
-    }
-    pub fn try_new(timeout: Duration) -> Result<Self> {
-        Ok(Self {
-            cancelled: Arc::new(AtomicBool::new(false)),
-            timeout,
-            deadline: Instant::now().checked_add(timeout).ok_or_else(|| {
-                Error::new(
-                    "invalid_arguments",
-                    "Timeout exceeds the platform clock range",
-                )
-            })?,
-        })
-    }
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst)
+        Self {
+            deadline: Instant::now() + timeout,
+        }
     }
     pub fn check(&self) -> Result<()> {
-        if self.cancelled.load(Ordering::SeqCst) {
-            Err(Error::new("cancelled", "Operation cancelled"))
-        } else if Instant::now() >= self.deadline {
+        if Instant::now() >= self.deadline {
             Err(Error::new("timeout", "Operation deadline exceeded"))
         } else {
             Ok(())
@@ -128,18 +95,13 @@ impl InterruptGuard {
     pub(crate) fn start(conn: &duckdb::Connection, control: &Control) -> Result<Self> {
         control.check()?;
         let interrupt = conn.interrupt_handle();
-        let control = control.clone();
+        let remaining = control.deadline.saturating_duration_since(Instant::now());
         let (done, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            loop {
-                match receiver.recv_timeout(Duration::from_millis(10)) {
-                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                }
-                if control.check().is_err() {
-                    interrupt.interrupt();
-                    break;
-                }
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                receiver.recv_timeout(remaining)
+            {
+                interrupt.interrupt();
             }
         });
         Ok(Self {
@@ -176,45 +138,49 @@ pub(crate) fn literal(s: &str) -> String {
 pub(crate) fn path_sql(p: &Path) -> String {
     literal(&p.to_string_lossy().replace('\\', "/"))
 }
-pub(crate) fn runtime_dir() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("HAWK_SCOPE_RUNTIME") {
-        return Ok(p.into());
-    }
-    let platform = if cfg!(target_os = "windows") {
-        "windows_amd64"
-    } else if cfg!(target_os = "macos") {
-        "osx_arm64"
-    } else {
-        "linux_amd64"
-    };
-    let executable = std::env::current_exe()?.canonicalize()?;
-    let directory = executable.parent().unwrap();
-    let p = directory.join("runtime").join(platform);
-    if p.is_dir() {
-        Ok(p)
-    } else if ["debug", "release"].iter().any(|profile| {
-        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(profile);
-        [target.clone(), target.join("deps"), target.join("examples")]
-            .iter()
-            .any(|candidate| {
-                candidate
-                    .canonicalize()
-                    .is_ok_and(|candidate| candidate == directory)
-            })
-    }) {
-        Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("runtime")
-            .join(platform))
-    } else {
-        Ok(p)
-    }
-}
-
 impl From<hoot_polars::HootError> for Error {
     fn from(e: hoot_polars::HootError) -> Self {
         Self::new("decode", e)
     }
 }
-pub mod backup;
+/// Reject backup and unrelated library directories before creating any files.
+fn check_data_directory(root: &Path) -> Result<()> {
+    for marker in ["catalog.sqlite", "lake.duckdb", "manifest.json"] {
+        if root.join(marker).try_exists()? {
+            return Err(Error::new(
+                "invalid_directory",
+                "Choose a new log server directory. Keep the existing library or backup intact.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn address(base: &str) -> Result<String> {
+    let base = base.trim().trim_end_matches('/');
+    let invalid = || {
+        Error::new(
+            "invalid_arguments",
+            "Give the server's address without a path, such as https://scope.example.org",
+        )
+    };
+    let (host, secure) = match (base.strip_prefix("https://"), base.strip_prefix("http://")) {
+        (Some(host), _) => (host, true),
+        (_, Some(host)) => (host, false),
+        _ => return Err(invalid()),
+    };
+    if host.is_empty() || host.contains(['/', '?', '#', '@', ' ']) {
+        return Err(invalid());
+    }
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    if !secure && !matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        return Err(Error::new(
+            "invalid_arguments",
+            "Use an https address; plain http works only for a server on this computer",
+        ));
+    }
+    Ok(base.to_owned())
+}

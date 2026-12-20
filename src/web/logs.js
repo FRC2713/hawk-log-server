@@ -1,0 +1,657 @@
+import {preview,detectTeams} from './preview.mjs';
+
+const value = id => el(id).value.trim();
+const count = (n, noun) => n.toLocaleString()+' '+noun+(n===1?'':'s');
+const order = new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+let token = '', busy = false;
+let entries = [], recordings = {}, sessions = new Map(), robots = new Map();
+let queue = [], selected;
+let preferDetected = false;
+
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text != null) element.textContent = text;
+  return element;
+}
+function row(cls, ...values) {
+  const element = node('div','list '+cls);
+  for (const item of values) element.append(item instanceof Node ? item : node('span','',item));
+  return element;
+}
+function button(text, onClick) {
+  const element = node('button','flat',text);
+  element.type = 'button';
+  element.onclick = onClick;
+  return element;
+}
+function message(id,text='',error=false) {
+  el(id).textContent = text;
+  el(id).classList.toggle('error',error);
+}
+function table(id, columns, rows) {
+  const table = node('table');
+  const header = table.createTHead().insertRow();
+  for (const column of columns) {
+    const th = node('th','',column.name ?? column);
+    th.scope = 'col';
+    th.title = column.logical_type ?? '';
+    header.append(th);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const tr = body.insertRow();
+    for (const v of values) tr.insertCell().textContent = typeof v==='string' ? v : JSON.stringify(v);
+  }
+  el(id).replaceChildren(table);
+  el(id).hidden = false;
+}
+
+async function post(path,body='',type='text/plain') {
+  const headers = {'Content-Type':type};
+  if (mode==='local') headers['X-Hawk-Scope']='browser';
+  if (mode==='bearer') headers.Authorization='Bearer '+token;
+  const response = await fetch(path,{method:'POST',headers,body,mode:'same-origin'});
+  if (response.status===401) {
+    if (mode==='local') throw Error('Open the local address printed by the server and reload the page.');
+    if (mode==='team') throw Error('Open Tokens to sign in again, then retry.');
+    token = '';
+    el('details').close();
+    route();
+    throw Error('Access denied. Check your token and reconnect.');
+  }
+  if (!response.ok) throw Error(await response.text() || response.statusText);
+  return response.json();
+}
+
+async function task(work,output='notice') {
+  if (busy) return;
+  busy = true;
+  const controls = [document.querySelector('main'),document.querySelector('header'),el('metadata')];
+  for (const section of controls) section.inert = true;
+  message(output);
+  try { await work(); }
+  catch (error) {
+    message(el(output).closest('[hidden],dialog:not([open])') ? 'notice' : output, error.message,true);
+  } finally {
+    for (const section of controls) section.inert = false;
+    busy = false;
+  }
+}
+
+function route() {
+  if (busy && el('details').open) return;
+  el('details').close();
+  el('duckdb').close();
+  const hash = location.hash.slice(1);
+  const loggedOut = mode==='bearer' && !token;
+  let page = loggedOut ? 'connect' : ['library','sql'].includes(hash) ? hash : 'import';
+  if (!loggedOut && hash.startsWith('session/')) {
+    selected = sessions.get(hash.slice(8));
+    page = selected ? 'detail' : 'library';
+    if (selected) showDetail();
+  }
+  nav.hidden = loggedOut;
+  markPage(page==='detail' ? 'library' : page);
+  el('identity').replaceChildren(mode==='local' ? 'Local library' : 'Team server');
+  if (mode==='bearer' && !loggedOut) {
+    el('identity').replaceChildren(button('Disconnect',()=>location.reload()));
+  }
+  for (const section of document.querySelectorAll('main > section')) section.hidden = section.id !== page;
+  document.title = el(page).querySelector('h1').textContent+' · Hawk Scope';
+  window.scrollTo(0,0);
+}
+
+function robotLabel(m) {
+  return [m.robot,m.team && 'Team '+m.team,m.season].filter(Boolean).join(' · ');
+}
+function options(id,items,placeholder) {
+  const select = el(id), previous = select.value;
+  select.replaceChildren();
+  if (placeholder) select.add(new Option(placeholder,''));
+  for (const [key,text] of items) select.add(new Option(text,key));
+  if (items.has(previous)) select.value = previous;
+}
+function eventKey(info) {
+  return info.event_code || info.event || '';
+}
+async function reload() {
+  const data = await post('/catalog');
+  entries = data.entries;
+  recordings = data.recordings;
+  sessions = new Map();
+  robots = new Map();
+  const events = new Map(), sources = new Map(), labels = new Map();
+  for (const entry of entries) {
+    const info = recordings[entry.sha256];
+    if (!sessions.has(info.session_id)) sessions.set(info.session_id,[]);
+    sessions.get(info.session_id).push(entry);
+    robots.set(info.robot_id,entry.metadata);
+    labels.set(info.robot_id,robotLabel(entry.metadata));
+    const event = eventKey(info);
+    events.set(event?'event:'+event:'none',event || 'No event');
+    sources.set(info.source_label,info.source_label);
+  }
+  const sort = map => new Map([...map].sort((a,b)=>order.compare(a[1],b[1])));
+  options('byRobot',sort(labels),'All robots');
+  options('byEvent',sort(events),'All events');
+  options('bySource',sort(sources),'All sources');
+  const choices = sort(labels);
+  choices.set('new','New robot');
+  options('robot',choices);
+  robotChanged();
+  filterLibrary();
+  showCloud(data.cloud,data.uploads);
+}
+
+function robotChanged() {
+  const creating = value('robot')==='new';
+  el('newRobot').hidden = !creating;
+  for (const input of el('newRobot').querySelectorAll('input')) input.disabled = !creating;
+  el('addRobot').hidden = creating;
+  el('robotPicker').hidden = !robots.size;
+  showConflicts();
+  suggestSessions();
+}
+function suggestSessions() {
+  const names = new Set();
+  for (const entry of entries) {
+    if (recordings[entry.sha256].robot_id===value('robot')) names.add(entry.metadata.session);
+  }
+  for (const item of queue) if (item.session) names.add(item.session);
+  if (value('session')) names.add(value('session'));
+  el('sessionNames').replaceChildren(...[...names].map(name=>new Option(name,name)));
+}
+el('robot').onchange = () => {
+  preferDetected = false;
+  robotChanged();
+};
+el('addRobot').onclick = () => {
+  el('robot').value = 'new';
+  el('robot').onchange();
+  el('robotName').focus();
+};
+el('choose').prepend(icon('plus'));
+el('choose').onclick = () => el('files').click();
+el('chooseFolder').onclick = () => el('folder').click();
+for (const picker of [el('files'),el('folder')]) {
+  picker.onchange = () => task(async()=>{
+    const files = [...picker.files].filter(file=>/\.(wpilog|hoot)$/i.test(file.name));
+    picker.value = '';
+    if (!files.length) throw Error('No logs found. Choose WPILog or Hoot files.');
+    if (picker===el('folder')) files.sort((a,b)=>order.compare(a.webkitRelativePath,b.webkitRelativePath));
+    for (const [index,file] of files.entries()) {
+      message('notice','Reading log details '+(index+1)+' of '+files.length);
+      const hint = await preview(file).catch(()=>({}));
+      queue.push({file,session:'',hint});
+    }
+    message('notice');
+    showQueue();
+  });
+}
+function batchRobot() {
+  return robots.get(value('robot')) || {
+    robot:value('robotName'),
+    team:Number(value('team')),
+    season:Number(value('season')),
+  };
+}
+function showConflicts() {
+  const target = batchRobot();
+  let conflicts = 0;
+  for (const item of queue) {
+    if (item.receipt) continue;
+    const conflict = ['team','season'].some(key=>item.detected[key] && target[key] && item.detected[key]!==target[key]);
+    item.status.closest('.queue').classList.toggle('conflict',conflict && !preferDetected);
+    if (conflict) conflicts++;
+  }
+  if (!conflicts && queue.some(item=>!item.receipt)) preferDetected = false;
+  el('conflicts').hidden = !conflicts;
+  el('useDetected').textContent = preferDetected ? 'Undo' : 'Use detected values';
+  message('warning',preferDetected ? 'Using the detected team and season where available.' :
+    count(conflicts,'log')+(conflicts===1?' differs':' differ')+' from the chosen team or season.');
+  return conflicts && !preferDetected;
+}
+el('team').oninput = el('season').oninput = () => {
+  preferDetected = false;
+  showConflicts();
+};
+el('useDetected').onclick = () => {
+  preferDetected = !preferDetected;
+  showConflicts();
+};
+el('session').oninput = () => {
+  for (const input of el('queue').querySelectorAll('input')) input.placeholder = value('session')||'Automatic';
+  suggestSessions();
+};
+el('more').onclick = () => {
+  queue = [];
+  if (preferDetected) el('team').value = el('season').value = '';
+  preferDetected = false;
+  el('session').value = '';
+  el('queue').scrollTop = 0;
+  showQueue();
+};
+function showQueue() {
+  detectTeams(queue);
+  const completed = queue.filter(item=>item.receipt).length;
+  const pending = queue.length-completed;
+  const done = completed>0 && !pending;
+  const failed = queue.filter(item=>item.error).length;
+  el('pending').hidden = !queue.length;
+  el('defaultSession').hidden = !pending;
+  el('uploadButton').hidden = done;
+  el('uploadButton').textContent = failed ? 'Retry failed logs' : 'Import logs';
+  el('more').textContent = done ? 'Import more' : 'Start over';
+  el('importOptions').hidden = done;
+  el('chooseFolder').hidden = !('webkitdirectory' in el('folder'));
+  el('choose').className = queue.length ? '' : 'primary';
+  const summary = [];
+  for (const key of ['team','season']) {
+    const counts = new Map();
+    for (const {detected} of queue) {
+      const v = detected[key];
+      if (v) counts.set(v,(counts.get(v)||0)+1);
+    }
+    const sorted = [...counts].sort((a,b)=>b[1]-a[1]);
+    const all = sorted[0]?.[1]===queue.length;
+    el(key).placeholder = !counts.size ? 'Optional' : all ? sorted[0][0] : 'Per log';
+    for (const [v,n] of sorted) {
+      summary.push((key==='team'?'Team ':'')+v+(all?'':' ('+count(n,'log')+')'));
+    }
+  }
+  el('queue').replaceChildren(row('queue head','File','Session name',''));
+  for (const item of queue) {
+    const file = node('span','',item.file.name);
+    file.title = item.file.webkitRelativePath || item.file.name;
+    const {team,season} = item.receipt ? item.assigned : item.detected;
+    const details = [team ? 'Team '+team : 'Team unknown',season || 'Year unknown'];
+    if (item.receipt) details.unshift(item.assigned.robot);
+    if (!item.receipt && item.hint.hoot && team) details.push('Team from WPILog');
+    file.append(node('small','',details.join(' · ')));
+    item.status = node('small',item.error?'error':'',item.error);
+    file.append(item.status);
+    if (item.receipt) {
+      const receipt = item.receipt;
+      item.status.textContent = receipt.duplicate ? 'Already imported' : count(receipt.observations,'sample');
+      const view = node('a','flat','View in library');
+      const info = recordings[receipt.sha256];
+      if (info) view.href = '#session/'+info.session_id;
+      else view.href = '#library';
+      el('queue').append(row('queue',file,receipt.session,view));
+      continue;
+    }
+    const label = node('label'), input = node('input');
+    input.setAttribute('aria-label','Session name for '+item.file.name);
+    input.setAttribute('list','sessionNames');
+    input.maxLength = 256;
+    input.placeholder = value('session')||'Automatic';
+    input.value = item.session;
+    input.oninput = () => item.session=input.value;
+    input.onchange = suggestSessions;
+    label.append(node('small','','Session name'),input);
+    const remove = button('Remove',()=>{
+      queue = queue.filter(other=>other!==item);
+      showQueue();
+    });
+    remove.setAttribute('aria-label','Remove '+item.file.name+' from import');
+    el('queue').append(row('queue',file,label,remove));
+  }
+  showConflicts();
+  suggestSessions();
+  message('uploaded',failed ? completed+' of '+queue.length+' in library · '+failed+' failed' :
+    done ? count(completed,'log')+' in library' : [count(pending,'log')+' selected',...summary].join(' · '));
+}
+el('upload').onsubmit = event => {
+  event.preventDefault();
+  if (!queue.length) { el('files').click(); return; }
+  task(async()=>{
+    const robot = batchRobot();
+    if (!robot.robot) throw Error('Enter a robot name.');
+    if (showConflicts() && !confirm(el('warning').textContent+' Import with the chosen values anyway?')) return;
+    const pending = queue.filter(item=>!item.receipt);
+    for (const [index,item] of pending.entries()) {
+      const params = new URLSearchParams({robot:robot.robot,filename:item.file.name});
+      item.assigned = {robot:robot.robot};
+      for (const key of ['team','season']) {
+        const v = preferDetected ? item.detected[key] || robot[key] : robot[key] || item.detected[key];
+        item.assigned[key] = v;
+        if (v) params.set(key,v);
+      }
+      const session = item.session.trim()||value('session');
+      if (session) params.set('session',session);
+      item.status.className = '';
+      item.status.textContent = 'Importing…';
+      message('uploaded','Importing '+(index+1)+' of '+pending.length+' · '+item.file.name);
+      item.status.scrollIntoView({block:'nearest'});
+      try {
+        item.receipt = await post('/logs?'+params,item.file,'application/octet-stream');
+        item.status.textContent = item.receipt.duplicate ? 'Already imported' : 'Imported';
+        item.error = '';
+      } catch (error) {
+        item.error = error.message;
+        item.status.textContent = item.error;
+        item.status.className = 'error';
+        if (mode==='bearer' && !token) { showQueue(); throw error; }
+      }
+    }
+    try {
+      await reload();
+      const assigned = new Set(queue.map(item=>item.receipt && recordings[item.receipt.sha256].robot_id));
+      if (assigned.size===1 && queue[0].receipt) {
+        el('robot').value = recordings[queue[0].receipt.sha256].robot_id;
+        robotChanged();
+      }
+    } finally {
+      showQueue();
+      el('uploaded').scrollIntoView({block:'nearest'});
+    }
+  });
+};
+
+// Filters match a recording within a session. Opening it always shows the entire session.
+function filterLibrary() {
+  const term = value('search').toLowerCase();
+  const robot = value('byRobot'), event = value('byEvent'), source = value('bySource');
+  const filtering = !!(term||robot||event||source);
+  const matches = [];
+  for (const [id,logs] of sessions) {
+    const m = logs[0].metadata;
+    if (robot && recordings[logs[0].sha256].robot_id!==robot) continue;
+    const common = !term || [m.session,robotLabel(m),m.date,m.notes,m.knowledge].join(' ').toLowerCase().includes(term);
+    if (!logs.some(log=>{
+      const info = recordings[log.sha256], key = eventKey(info);
+      if (event && event!==(key?'event:'+key:'none')) return false;
+      if (source && info.source_label!==source) return false;
+      return common || [log.filename,info.source_label,info.event,info.event_code,info.match_number]
+        .join(' ').toLowerCase().includes(term);
+    })) continue;
+    matches.push({id,m,logs});
+  }
+  matches.sort((a,b)=>order.compare(b.m.date||'',a.m.date||'')||
+    order.compare(a.m.session,b.m.session)||order.compare(robotLabel(a.m),robotLabel(b.m)));
+  message('matches',filtering ? matches.length+' of '+count(sessions.size,'session') :
+    count(sessions.size,'session')+' · '+count(entries.length,'log'));
+  el('clearFilters').hidden = !filtering;
+  const list = el('sessions');
+  if (!matches.length) {
+    list.replaceChildren(node('div','pad',entries.length?'No matching sessions.':'No logs yet. Import logs to start a session.'));
+    return;
+  }
+  list.replaceChildren(row('session head','Session','Robot','Date','Logs',''));
+  for (const {id,m,logs} of matches) {
+    const link = node('a','list session');
+    link.href = '#session/'+id;
+    const name = node('span');
+    name.append(node('b','',m.session));
+    const events = new Set(logs.map(log=>eventKey(recordings[log.sha256])).filter(Boolean));
+    name.append(node('small','',[...events].join(' · ')));
+    link.append(name,node('span','',robotLabel(m)),node('span','',m.date||'—'),
+      node('span','',count(logs.length,'log')),icon('next'));
+    list.append(link);
+  }
+}
+el('filters').onsubmit = event=>event.preventDefault();
+el('filters').oninput = filterLibrary;
+el('clearFilters').onclick = () => {
+  el('filters').reset();
+  filterLibrary();
+  el('search').focus();
+};
+el('refresh').onclick = () => task(async()=>{
+  message('notice','Refreshing library…');
+  await reload();
+  showQueue();
+  message('notice');
+});
+el('back').prepend(icon('back'));
+el('importLink').prepend(icon('plus'));
+
+function reprocess(log, status) {
+  task(async()=>{
+    status.textContent = 'Reprocessing…';
+    try {
+      const receipt = await post('/reprocess',JSON.stringify({sha256:log.sha256}),'application/json');
+      await reload();
+      route();
+      message('notice','Reprocessed '+log.filename+' · '+count(receipt.observations,'sample'));
+    } finally {
+      status.textContent = '';
+    }
+  });
+}
+
+function showDetail() {
+  const m = selected[0].metadata;
+  el('sessionName').textContent = m.session;
+  const data = selected.map(log=>recordings[log.sha256]);
+  const number = data.find(info=>info.match_number>0)?.match_number;
+  const facts = new Set([robotLabel(m),m.date,...data.flatMap(i=>[i.event,i.event_code]),number && 'Match '+number]);
+  el('sessionInfo').textContent = [...facts].filter(Boolean).join(' · ');
+  el('recordings').replaceChildren(row('logs head','File','Source','Duration','Timing'));
+  for (const log of selected) {
+    const info = recordings[log.sha256];
+    const duration = info.duration_us<1000 ? info.duration_us+' µs' :
+      (info.duration_us/1e6).toLocaleString(undefined,{maximumFractionDigits:3})+' s';
+    const timing = info.offset_us==null ? (selected.length===1?'Single log':'Unaligned') : 'Aligned';
+    const detail = node('details');
+    detail.append(node('summary','',log.filename));
+    const reference = selected.find(other=>recordings[other.sha256].source_id===info.reference_source_id);
+    const method = {source_reference:'Reference clock',clock_anchor:'Wall clock',state_transitions:'Enable transitions'}[info.alignment_method];
+    const revision = info.decoder_revision;
+    for (const text of [count(info.observations,'sample'),info.event,info.event_code,
+      method,reference && reference!==log && info.offset_us!=null ? 'Aligned to '+reference.filename : '',
+      info.residual_us==null?'':'Clock disagreement '+info.residual_us.toLocaleString()+' µs',
+      info.alignment_warning,
+      info.declarations==null?'':count(info.declarations,'field'),
+      info.unsupported_frames ? count(info.unsupported_frames,'unsupported frame') : '',
+      info.out_of_order_frames ? count(info.out_of_order_frames,'out-of-order frame') : '',
+      info.recovered_tail ? 'The decoder recovered a partial file ending.' : '',
+      revision ? 'Decoder '+revision.slice(0,8)+(revision!==info.current_revision?' · Update available':'')
+               : 'Reprocess to see import details.',
+      info.offset_us==null?'':'Clock offset '+info.offset_us.toLocaleString()+' µs',
+      'Source ID '+info.source_id,'SHA-256 '+log.sha256]) {
+      if (text) detail.append(node('small','',text));
+    }
+    const status = node('output');
+    const action = button('Reprocess log',()=>reprocess(log,status));
+    action.setAttribute('aria-label','Reprocess log '+log.filename);
+    detail.append(action,status);
+    el('recordings').append(row('logs',detail,info.source_label,duration,
+      node('span',info.offset_us==null?'muted':'good',timing)));
+  }
+  el('annotations').replaceChildren();
+  for (const [title,body] of [['Session notes',m.notes],['Team knowledge',m.knowledge]]) {
+    if (body) el('annotations').append(node('h2','',title),node('p','',body));
+  }
+}
+el('edit').onclick = () => {
+  const m = selected[0].metadata;
+  for (const key of ['date','event','notes','knowledge']) el(key).value = m[key]??'';
+  el('eventCode').value = m.event_code??'';
+  el('match').value = m.match_number??'';
+  message('saved');
+  el('details').showModal();
+};
+el('details').oncancel = event => { if (busy) event.preventDefault(); };
+el('metadata').onsubmit = event => {
+  event.preventDefault();
+  task(async()=>{
+    const original = selected[0], expected = original.metadata;
+    const metadata = {...expected,date:value('date')||null,event:value('event')||null,
+      event_code:value('eventCode').toLowerCase()||null,
+      match_number:value('match')?Number(value('match')):null,
+      notes:el('notes').value,knowledge:el('knowledge').value};
+    const entry = {...original,metadata};
+    message('saved','Saving changes…');
+    const updated = await post('/metadata',JSON.stringify({entry,expected}),'application/json');
+    for (const log of selected) log.metadata = updated.metadata;
+    el('details').close();
+    try {
+      await reload();
+      route();
+      message('notice','Changes saved.');
+    } catch {
+      route();
+      message('notice','Changes saved. Refresh the library to see the latest recording details.',true);
+    }
+  },'saved');
+};
+
+function showCloud(address,uploads) {
+  el('cloud').hidden = !address;
+  if (!address) return;
+  el('cloudAddress').textContent = address;
+  const byHash = new Map(uploads.map(item=>[item.sha256,item]));
+  const rows = entries.map(e=>byHash.get(e.sha256)||{status:'pending'});
+  const sent = rows.filter(item=>item.status==='uploaded').length;
+  el('cloudSummary').textContent = sent+' of '+entries.length+' uploaded';
+  el('push').hidden = !entries.length;
+  el('push').textContent = rows.some(item=>item.status==='failed')?'Retry cloud upload':'Upload to cloud';
+  const labels = {uploaded:'Uploaded',pending:'Pending',failed:'Failed',conflict:'Needs review'};
+  table('cloudRows',['Robot and session','Log','Status','Details'],entries.map((e,i)=>{
+    const status = rows[i];
+    return [robotLabel(e.metadata)+' / '+e.metadata.session,e.filename,labels[status.status]||status.status,status.message||''];
+  }));
+}
+el('push').onclick = () => task(async()=>{
+  message('pushStatus','Sending logs to the cloud…');
+  const statuses = await post('/push');
+  const failed = statuses.filter(s=>s.status==='failed').length;
+  const conflicts = statuses.filter(s=>s.status==='conflict').length;
+  const problems = [];
+  if (failed) problems.push(failed+' failed. Check the details and retry.');
+  if (conflicts) problems.push(count(conflicts,'conflict')+' to review. Cloud edits are kept.');
+  message('pushStatus',problems.join(' ')||'Cloud upload finished.',problems.length>0);
+  await reload();
+},'pushStatus');
+
+function duckdbConnection(uri) {
+  el('openDuckDB').hidden = false;
+  el('openDuckDB').onclick = () => {
+    message('copyStatus');
+    el('duckdb').showModal();
+  };
+  el('quackAddress').textContent = uri;
+  el('quackTeam').hidden = mode !== 'team';
+  el('quackCli').hidden = mode === 'team';
+
+  const address = "'" + uri.replaceAll("'", "''") + "'";
+  function showExample() {
+    const python = value('quackClient') === 'python';
+    message('copyStatus');
+    el('copyExample').textContent = python ? 'Copy Python' : 'Copy SQL';
+    el('quackHelp').textContent = python
+      ? 'Install duckdb==2.0.0 and enter your token when prompted.'
+      : 'Set HAWK_SCOPE_TOKEN to your personal token before starting the DuckDB 2.0.0 CLI.';
+    el('quackExample').textContent = python ? `from getpass import getpass
+import duckdb
+
+with duckdb.connect() as db:
+    db.execute("INSTALL httpfs; INSTALL quack")
+    db.execute("LOAD httpfs; LOAD quack")
+    rows = db.execute(
+        "FROM quack_query(?, ?, token=?)",
+        [
+            ${JSON.stringify(uri)},
+            "SELECT filename, observations FROM sources LIMIT 10",
+            getpass("Personal token: "),
+        ],
+    ).fetchall()
+    print(rows)` : `INSTALL httpfs;
+INSTALL quack;
+LOAD httpfs;
+LOAD quack;
+
+CREATE OR REPLACE SECRET hawk_session (
+    TYPE quack,
+    TOKEN getenv('HAWK_SCOPE_TOKEN'),
+    SCOPE ${address}
+);
+ATTACH ${address} AS hawk;
+SELECT filename, observations FROM hawk.sources LIMIT 10;`;
+  }
+  el('quackClient').onchange = showExample;
+  showExample();
+  el('copyAddress').onclick = async () => message('copyStatus',await copyText(el('quackAddress')));
+  el('copyExample').onclick = async () => message('copyStatus',await copyText(el('quackExample')));
+}
+if (document.body.dataset.quack) duckdbConnection(document.body.dataset.quack);
+
+const examples = {
+  'Imported logs': 'SELECT robot, session, filename, source_label, event, event_code, match_number, observations\nFROM sources ORDER BY robot, session, filename',
+  'Fields': 'SELECT DISTINCT name, declared_type FROM fields ORDER BY name',
+  'Game periods': 'SELECT session, filename, mode, periods.start_us, stop_us\nFROM periods JOIN sources USING (source_id) ORDER BY session, filename, periods.start_us',
+  'Battery voltage': "SELECT session, filename, sum(finite_count) AS samples, min(min_value) AS low, max(max_value) AS high\nFROM signal_summaries WHERE name = '/SystemStats/BatteryVoltage' AND declared_type = 'double'\nGROUP BY source_id, session, filename ORDER BY session, filename",
+  'Raw samples': 'SELECT filename, name, source_time_us, value_double, value_bigint, value_boolean, value_varchar\nFROM records ORDER BY source_id, source_sequence LIMIT 100',
+  'Aligned samples': `<!--aligned-samples-->`
+};
+for (const name of Object.keys(examples)) el('examples').add(new Option(name,name));
+el('code').oninput = () => {
+  el('results').hidden = true;
+  el('examples').selectedIndex = -1;
+  message('status');
+};
+el('examples').onchange = () => {
+  const sql = examples[value('examples')];
+  el('code').value = sql;
+  el('code').rows = Math.max(5,Math.min(18,sql.split('\n').length+1));
+  el('results').hidden = true;
+  message('status');
+};
+el('examples').onchange();
+el('query').onsubmit = event => {
+  event.preventDefault();
+  task(async()=>{
+    const start = performance.now();
+    message('status','Running query…');
+    el('results').hidden = true;
+    const sql = el('code').value;
+    const data = await post('/query',sql);
+    table('results',data.columns,data.rows);
+    let status = count(data.rows.length,'row')+' in '+Math.round(performance.now()-start)+' ms';
+    if (sql===examples['Aligned samples']) {
+      const time = data.columns.findIndex(c=>c.name==='session_time_us');
+      if (!data.rows.length) status = 'Import a log to see samples.';
+      else if (data.rows[0][time]===null) status += ' · No aligned logs yet. Showing one log on its own clock.';
+      else status += ' · Up to 50 samples per log, ordered by session time.';
+    }
+    if (!data.complete) status += ' · Result truncated. Narrow the query to see more.';
+    message('status',status);
+  },'status');
+};
+
+function connect() {
+  task(async()=>{
+    message('notice','Loading library…');
+    try {
+      await reload();
+    } catch (error) {
+      if (mode==='bearer') token = '';
+      else if (!robots.size) {
+        options('robot',new Map([['new','New robot']]));
+        robotChanged();
+      }
+      route();
+      throw error;
+    }
+    showQueue();
+    message('notice');
+    route();
+  });
+}
+el('credentials').onsubmit = event => {
+  event.preventDefault();
+  token = value('token');
+  el('token').value = '';
+  connect();
+};
+el('destination').textContent = mode==='local' ? 'Save WPILog and Hoot files on this laptop.' :
+  'Add WPILog and Hoot files to the team library.';
+window.onhashchange = () => {
+  if (!busy) message('notice');
+  route();
+};
+if (mode==='team' && !location.hash) location.replace('/tokens');
+else if (mode==='bearer') route();
+else connect();

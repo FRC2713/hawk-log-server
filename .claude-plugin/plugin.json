@@ -1,7 +1,7 @@
 {
   "name": "hawk-scope",
   "version": "0.1.0",
-  "description": "Answer FRC robot telemetry questions from a Hawk Scope library: on this computer through the Hawk Scope CLI, or on the team's shared server with only a token.",
+  "description": "Analyze FRC telemetry using the Hawk log server MCP tools on a laptop or team host.",
   "author": {
     "name": "Hawk Scope"
   },

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hawk Scope</title>
+<link rel="stylesheet" href="/console.css">
+<script src="/console.js" defer></script>
+<script src="/logs.js" type="module"></script>
+</head>
+<body data-mode="{{mode}}" data-quack="{{quack}}">
+<header><div id="identity"></div></header>
+<main class="wrap">
+  <output id="notice"></output>
+  <section id="connect" hidden>
+    <h1>Connect to server</h1>
+    <form class="card pad stack" id="credentials">
+      <label>Access token<input id="token" type="password" required autocomplete="off" spellcheck="false"></label>
+      <div><button class="primary">Connect</button></div>
+    </form>
+  </section>
+
+  <section id="import" hidden>
+    <h1>Import logs</h1>
+    <p id="destination"></p>
+    <form id="upload">
+      <fieldset id="batch">
+        <div class="card pad stack" id="importOptions">
+          <div class="row" id="robotPicker">
+            <label>Robot<select id="robot" required></select></label>
+            <button type="button" class="flat" id="addRobot">New robot</button>
+          </div>
+          <div class="grid" id="newRobot" hidden>
+            <label>Robot name<input required id="robotName" maxlength="256" placeholder="Competition robot"></label>
+            <label>Team<input type="number" id="team" min="1" max="2147483647" placeholder="Optional"></label>
+            <label>Season<input type="number" id="season" min="1900" max="9999" placeholder="Optional"></label>
+          </div>
+          <div class="row">
+            <input id="files" type="file" multiple accept=".wpilog,.hoot" hidden>
+            <input id="folder" type="file" multiple webkitdirectory hidden>
+            <div class="tools">
+              <button id="choose" type="button" class="primary">Choose logs</button>
+              <button id="chooseFolder" type="button">Choose folder</button>
+            </div>
+            <label id="defaultSession" hidden>Default session<input id="session" placeholder="Automatic" maxlength="256" list="sessionNames"></label>
+            <datalist id="sessionNames"></datalist>
+          </div>
+        </div>
+        <div id="pending" class="card" hidden>
+          <div class="row batchSummary">
+            <output id="uploaded"></output>
+            <div class="tools">
+              <button type="button" id="more" class="flat">Start over</button>
+              <button id="uploadButton" class="primary">Import logs</button>
+            </div>
+          </div>
+          <div id="conflicts" class="row" hidden>
+            <output id="warning"></output>
+            <button id="useDetected" type="button" class="flat">Use detected values</button>
+          </div>
+          <div id="queue"></div>
+        </div>
+      </fieldset>
+    </form>
+  </section>
+
+  <section id="library" hidden>
+    <div class="row">
+      <h1>Library</h1>
+      <div class="tools">
+        <button id="refresh" class="flat">Refresh</button>
+        <a class="button primary" href="#import" id="importLink">Import logs</a>
+      </div>
+    </div>
+    <form id="filters" role="search" aria-label="Filter library">
+      <label>Search<input id="search" type="search" placeholder="Session, file or notes"></label>
+      <label>Robot<select id="byRobot"></select></label>
+      <label>Event<select id="byEvent"></select></label>
+      <label>Source<select id="bySource"></select></label>
+    </form>
+    <div class="row matches"><output id="matches"></output><button class="flat" id="clearFilters" hidden>Clear filters</button></div>
+    <div id="sessions" class="card"></div>
+    <details id="cloud" class="card pad" hidden>
+      <summary>Cloud uploads <span id="cloudSummary"></span></summary>
+      <p>Send missing logs and session details from the entire library to <strong id="cloudAddress"></strong>.</p>
+      <div class="row"><button id="push">Upload to cloud</button><output id="pushStatus"></output></div>
+      <div id="cloudRows" class="scroll"></div>
+    </details>
+  </section>
+
+  <section id="detail" hidden>
+    <a id="back" href="#library" class="button back">Back to library</a>
+    <div class="row"><h1 id="sessionName"></h1><button id="edit">Edit session</button></div>
+    <p id="sessionInfo"></p>
+    <div class="card" id="recordings"></div>
+    <div id="annotations"></div>
+  </section>
+  <dialog id="details" aria-labelledby="editTitle">
+    <form id="metadata" class="stack">
+      <h2 id="editTitle">Edit session</h2>
+      <p>Changes apply to all logs in this session. Leave event details blank to use the recorded values.</p>
+      <div class="grid">
+        <label>Event<input id="event" maxlength="256"></label>
+        <label>Event code<input id="eventCode" maxlength="256" autocapitalize="none" spellcheck="false" placeholder="2026txfor"></label>
+        <label>Date<input id="date" type="date"></label>
+        <label>Match number<input id="match" type="number" min="0" max="9007199254740991"></label>
+      </div>
+      <label>Session notes<textarea rows="3" id="notes"></textarea></label>
+      <label>Team knowledge<textarea rows="3" id="knowledge"></textarea></label>
+      <output id="saved"></output>
+      <div class="tools"><button class="flat" type="button" data-close>Cancel</button><button class="primary">Save changes</button></div>
+    </form>
+  </dialog>
+
+  <section id="sql" hidden>
+    <div class="row"><h1>SQL</h1><button id="openDuckDB" hidden>Connect to DuckDB</button></div>
+    <p>Run a read-only query against this library.</p>
+    <form id="query" class="card pad stack">
+      <label>Example<select id="examples"></select></label>
+      <textarea id="code" aria-label="SQL" rows="5" spellcheck="false" required></textarea>
+      <div class="tools"><button class="primary" id="run">Run query</button><output id="status"></output></div>
+    </form>
+    <div class="card scroll" id="results" hidden></div>
+  </section>
+  <dialog id="duckdb" aria-labelledby="duckdbTitle">
+    <div class="stack">
+      <div class="row"><h2 id="duckdbTitle">Connect to DuckDB</h2><button class="flat" data-close>Close</button></div>
+      <div class="row"><code id="quackAddress"></code><button id="copyAddress">Copy address</button></div>
+      <div>
+        <p>Use a personal token to run read-only queries on this library.</p>
+        <a id="quackTeam" href="/tokens" target="_blank" rel="noopener" hidden>Manage tokens</a>
+        <details id="quackCli" hidden>
+          <summary>Create a personal token</summary>
+          <p>On the server, replace PATH with the log server directory and run</p>
+          <code>hawk-log-server --data PATH token create --name DuckDB</code>
+        </details>
+      </div>
+      <div>
+        <label>Client<select id="quackClient"><option value="python">Python</option><option value="sql">DuckDB CLI</option></select></label>
+        <p id="quackHelp"></p>
+      </div>
+      <pre><code id="quackExample"></code></pre>
+      <div class="tools"><output id="copyStatus"></output><button class="primary" id="copyExample"></button></div>
+    </div>
+  </dialog>
+</main>
+</body>
+</html>

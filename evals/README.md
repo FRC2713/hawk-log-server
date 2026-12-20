@@ -1,25 +1,18 @@
-# Agent evals
+# MCP evaluations
 
-Questions with known answers, asked through headless Claude Code in three modes:
+From the repository root, build the server and run the reference checks under an OS memory cap. The Windows executable has an .exe suffix.
 
-- **local**: the skill with the CLI and a library path.
-- **remote**: the skill's helpers against `hawk-scope serve`, with only a URL and token.
-- **mcp**: only the server's `/mcp` tools, as a claude.ai connector sees them.
+~~~sh
+cargo build --release --locked
+python evals/run_evals.py --binary target/release/hawk-log-server
+~~~
 
-These evals are kept outside `skills/` so agents never see the answers.
+Each invocation starts a loopback server on a free port, generates a temporary token and uploads four synthetic WPILogs. The fixtures include two robots with a Qual 12 and a practice run that would skew a comparison. The six checks exercise field synonyms, robot and match selection, time below a threshold, enable transitions, comparisons, last known state and missing data. CI runs the reference queries through MCP without calling a model.
 
-`build_library.py` generates WPILogs from piecewise definitions for two robots: Hawk
-2026, with Qual 12, Qual 27 and a practice session, and Hawk 2025, which also has a
-Qual 12. It imports them, then checks each gold answer in `questions.json` with the CLI.
-Each question has a tool-call budget. The budget is a target, not part of pass/fail.
+## Live agent run
 
-```sh
-python evals/build_library.py --cli target/debug/hawk-scope.exe --output <new dir>
-python evals/run_evals.py --cli target/debug/hawk-scope.exe --library <new dir>/library \
-  --output <new results dir> [--modes local,remote,mcp] [--questions max_shooter] [--model sonnet]
-```
+~~~sh
+python evals/run_evals.py --binary target/release/hawk-log-server --agent --output target/agent-results
+~~~
 
-Runs use the account signed in to `claude`. Each run costs a few cents with Sonnet.
-Every run's workspace holds its `transcript.jsonl` and `result.json`. `results.json`
-summarizes passes, budgets and cost per mode. Run both scripts under a memory cap
-(see AGENTS.md).
+This also runs the six questions sequentially with Claude Code using your signed-in account and quota. Choose a model with --model. Each question gets an isolated temporary workspace with only the test MCP connection. The runner saves transcripts, scores, tool counts, elapsed time and reported cost to a new output directory. A passing answer requires a successful process, a Hawk tool call and a correct final answer. Call budgets are reported separately. Keep results private. The runner never opens an existing library.

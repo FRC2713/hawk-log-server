@@ -1,5 +1,5 @@
 [Unit]
-Description=Hawk Scope shared library
+Description=Hawk Scope log server
 Documentation=file:///opt/hawk-scope/current/deploy/README.md
 Wants=network-online.target
 After=network-online.target
@@ -8,12 +8,17 @@ After=network-online.target
 User=hawk-scope
 Group=hawk-scope
 EnvironmentFile=/etc/hawk-scope/serve.env
-ExecStart=/opt/hawk-scope/current/hawk-scope serve
+# Require team sign-in even if serve.env was accidentally emptied. The server
+# checks the issuer, team and public key whenever a public URL is configured.
+ExecStartPre=/usr/bin/test -n "${HAWK_SCOPE_PUBLIC_URL}"
+ExecStartPre=/usr/bin/test "${HAWK_QUACK_PORT}" = 9494
+ExecStartPre=/usr/bin/test -d "${HAWK_QUACK_EXTENSIONS}"
+ExecStart=/opt/hawk-scope/current/hawk-log-server --data ${HAWK_SCOPE_DATA} --bind 127.0.0.1 --port 8787
 Restart=on-failure
 RestartSec=5
-# SIGTERM cancels running work through the same path as Ctrl+C.
+# Allow the server to drain HTTP requests and stop Quack on SIGTERM.
 TimeoutStopSec=60
-# Two query slots at up to 2 GB each, plus imports and the server itself.
+# Total process limit, including memory outside DuckDB's shared buffer budget.
 MemoryMax=6G
 LimitNOFILE=65536
 UMask=0027

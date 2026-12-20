@@ -1,49 +1,28 @@
 [package]
-name = "hawk-scope"
+name = "hawk-log-server"
 version = "0.2.0"
 edition = "2024"
 
-[features]
-default = ["desktop", "server"]
-desktop = ["dep:eframe", "dep:egui_extras", "dep:rfd"]
-lifecycle-benchmark = ["desktop"]
-server = ["dep:axum", "dep:tokio", "dep:tokio-util", "dep:futures-util", "dep:jsonwebtoken"]
-
-[[example]]
-name = "lifecycle_benchmark"
-required-features = ["lifecycle-benchmark"]
-
 [dependencies]
-hoot-polars = { git = "https://github.com/willtoth/hoot-polars", rev = "25b10bfc5d03bb92200e3aa092fa4061ca5cc415", default-features = false }
-duckdb = { version = "=1.20000.1", features = ["bundled", "parquet", "appender-arrow", "json"] }
-wpilog-polars = { git = "https://github.com/willtoth/wpilog-polars", rev = "fb2a65bae3a825692f5dfb43dd1f102385208977" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+hoot-polars = { git = "https://github.com/willtoth/hoot-polars", rev = "69a28a7584ef387a534c2b91c7e161e70bc727e5", default-features = false, features = ["arrow"] }
+duckdb = { version = "=1.20000.1", features = ["bundled", "parquet", "appender-arrow", "json", "vscalar", "vscalar-arrow"] }
+wpilog-polars = { git = "https://github.com/willtoth/wpilog-polars", rev = "073dbec7f4a54ca2aeb25d2fb98599c53c51bd44", default-features = false, features = ["arrow"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ctrlc = { version = "3", features = ["termination"] }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
-clap = { version = "4", features = ["derive", "string", "env"] }
+clap = { version = "4", features = ["derive", "env"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
-fs2 = "0.4"
 base64 = "0.22"
-eframe = { version = "=0.37.0", optional = true, default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
-egui_extras = { version = "=0.37.0", optional = true, default-features = false }
-rfd = { version = "0.17", optional = true }
-dirs = "6"
 tempfile = "3"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "form", "tokio", "macros"], optional = true }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "fs", "io-util", "macros", "sync", "time"], optional = true }
-tokio-util = { version = "0.7.20", features = ["io"], optional = true }
-futures-util = { version = "0.3.34", default-features = false, optional = true }
-jsonwebtoken = { version = "9.3.1", optional = true }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "form", "tokio"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "macros", "sync", "time"] }
+jsonwebtoken = { version = "9.3.1" }
 ureq = { version = "3.5.2", features = ["json"] }
-keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "vendored"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+tower = { version = "0.5", features = ["util"] }
 
 [profile.dev]
 debug = 0

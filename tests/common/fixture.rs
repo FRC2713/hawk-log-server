@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 pub fn fixture(path: &std::path::Path, changed: bool) {
     let mut bytes = b"WPILOG\x00\x01\x00\x00\x00\x00".to_vec();
     fn record(out: &mut Vec<u8>, entry: u32, time: u64, payload: &[u8]) {
@@ -62,35 +61,6 @@ pub fn metadata_fixture(path: &std::path::Path, entries: &[(&str, &str, Vec<u8>)
         }
         record(&mut bytes, 0, &start);
         record(&mut bytes, entry, value);
-    }
-    std::fs::write(path, bytes).unwrap();
-}
-
-/// Small explicit-evidence input for shared-name compatibility checks.
-pub fn mapping_fixture(path: &std::path::Path, fields: &[(&str, &str, &str)]) {
-    let mut bytes = b"WPILOG\x00\x01\x00\x00\x00\x00".to_vec();
-    let record = |out: &mut Vec<u8>, entry: u32, payload: &[u8]| {
-        out.push(0x7f);
-        out.extend(entry.to_le_bytes());
-        out.extend((payload.len() as u32).to_le_bytes());
-        out.extend(10u64.to_le_bytes());
-        out.extend(payload);
-    };
-    for (index, (name, kind, metadata)) in fields.iter().enumerate() {
-        let entry = index as u32 + 1;
-        let mut start = vec![0];
-        start.extend(entry.to_le_bytes());
-        for text in [*name, *kind, *metadata] {
-            start.extend((text.len() as u32).to_le_bytes());
-            start.extend(text.as_bytes());
-        }
-        record(&mut bytes, 0, &start);
-        let payload = if *kind == "double" {
-            1.5f64.to_le_bytes()
-        } else {
-            7i64.to_le_bytes()
-        };
-        record(&mut bytes, entry, &payload);
     }
     std::fs::write(path, bytes).unwrap();
 }
