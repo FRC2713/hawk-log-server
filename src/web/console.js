@@ -36,7 +36,7 @@ function header() {
   wrap.innerHTML = `<div class="row"><div class="brand">
     <svg viewBox="0 0 36 36" aria-hidden="true">
       <path fill="currentColor" stroke="none" d="M1 6h19l5 5h10l-6 7h-6L13 30l1-9 6-6H9l-3-4h10l-2-1H5zM4 18h9l-4 4z"/>
-    </svg>Hawk Scope</div></div>`;
+    </svg>Hawk Log Server</div></div>`;
   wrap.firstChild.append(el('identity'));
   for (const [name, label] of Object.entries({tokens:'Tokens',import:'Import logs',library:'Library',sql:'SQL'})) {
     if (name === 'tokens' && mode !== 'team') continue;

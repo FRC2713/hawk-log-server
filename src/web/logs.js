@@ -49,7 +49,7 @@ function table(id, columns, rows) {
 
 async function post(path,body='',type='text/plain') {
   const headers = {'Content-Type':type};
-  if (mode==='local') headers['X-Hawk-Scope']='browser';
+  if (mode==='local') headers['X-Hawk-Log-Server']='browser';
   if (mode==='bearer') headers.Authorization='Bearer '+token;
   const response = await fetch(path,{method:'POST',headers,body,mode:'same-origin'});
   if (response.status===401) {
@@ -98,7 +98,7 @@ function route() {
     el('identity').replaceChildren(button('Disconnect',()=>location.reload()));
   }
   for (const section of document.querySelectorAll('main > section')) section.hidden = section.id !== page;
-  document.title = el(page).querySelector('h1').textContent+' · Hawk Scope';
+  document.title = el(page).querySelector('h1').textContent+' · Hawk Log Server';
   window.scrollTo(0,0);
 }
 
@@ -543,7 +543,7 @@ function duckdbConnection(uri) {
     el('copyExample').textContent = python ? 'Copy Python' : 'Copy SQL';
     el('quackHelp').textContent = python
       ? 'Install duckdb==2.0.0 and enter your token when prompted.'
-      : 'Set HAWK_SCOPE_TOKEN to your personal token before starting the DuckDB 2.0.0 CLI.';
+      : 'Set HAWK_LOG_CLIENT_TOKEN to your personal token before starting the DuckDB 2.0.0 CLI.';
     el('quackExample').textContent = python ? `from getpass import getpass
 import duckdb
 
@@ -565,7 +565,7 @@ LOAD quack;
 
 CREATE OR REPLACE SECRET hawk_session (
     TYPE quack,
-    TOKEN getenv('HAWK_SCOPE_TOKEN'),
+    TOKEN getenv('HAWK_LOG_CLIENT_TOKEN'),
     SCOPE ${address}
 );
 ATTACH ${address} AS hawk;

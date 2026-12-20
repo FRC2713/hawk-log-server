@@ -1,9 +1,9 @@
 {
-  "name": "hawk-scope",
+  "name": "hawk-log-server",
   "version": "0.1.0",
-  "description": "Analyze FRC telemetry using the Hawk log server MCP tools on a laptop or team host.",
+  "description": "Analyze FRC telemetry using the Hawk Log Server MCP tools on a laptop or team host.",
   "author": {
-    "name": "Hawk Scope"
+    "name": "Hawk Log Server"
   },
   "keywords": ["frc", "telemetry", "wpilog", "hoot", "duckdb"]
 }

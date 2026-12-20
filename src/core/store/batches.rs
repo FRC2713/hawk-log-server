@@ -72,9 +72,8 @@ impl<'a> Samples<'a> {
         let column = payload_column(declared);
         let appender = match self.appenders.entry(column) {
             Slot::Occupied(e) => e.into_mut(),
-            Slot::Vacant(e) => e.insert(self.conn.appender_with_columns_to_catalog_and_db(
+            Slot::Vacant(e) => e.insert(self.conn.appender_with_columns_to_db(
                 "samples",
-                "scope",
                 "telemetry",
                 &[
                     "source_id",

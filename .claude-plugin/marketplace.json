@@ -1,13 +1,13 @@
 {
-  "name": "hawk-scope",
+  "name": "hawk-log-server",
   "owner": {
-    "name": "Hawk Scope"
+    "name": "Hawk Log Server"
   },
   "plugins": [
     {
-      "name": "hawk-scope",
+      "name": "hawk-log-server",
       "source": "./",
-      "description": "Robot telemetry questions answered from a Hawk Scope library, locally or on the team's shared server."
+      "description": "Robot telemetry questions answered from a Hawk Log Server library, locally or on the team's shared server."
     }
   ]
 }

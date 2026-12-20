@@ -10,16 +10,16 @@ pub struct Options {
     #[arg(long, conflicts_with = "public_url")]
     local: bool,
     /// Public HTTPS origin for browser sign-in and MCP authorization.
-    #[arg(long, env = "HAWK_SCOPE_PUBLIC_URL", requires = "suite_issuer")]
+    #[arg(long, env = "HAWK_LOG_PUBLIC_URL", requires = "suite_issuer")]
     public_url: Option<String>,
     /// Issuer of the suite gateway's signed session.
-    #[arg(long, env = "HAWK_SCOPE_SUITE_ISSUER", requires_all = ["public_url", "suite_team", "suite_public_key"])]
+    #[arg(long, env = "HAWK_LOG_SUITE_ISSUER", requires_all = ["public_url", "suite_team", "suite_public_key"])]
     suite_issuer: Option<String>,
     /// Slack workspace ID allowed to sign in.
-    #[arg(long, env = "HAWK_SCOPE_SUITE_TEAM", requires = "suite_issuer")]
+    #[arg(long, env = "HAWK_LOG_SUITE_TEAM", requires = "suite_issuer")]
     suite_team: Option<String>,
     /// RSA public key of the suite gateway (PEM).
-    #[arg(long, env = "HAWK_SCOPE_SUITE_PUBLIC_KEY", requires = "suite_issuer")]
+    #[arg(long, env = "HAWK_LOG_SUITE_PUBLIC_KEY", requires = "suite_issuer")]
     suite_public_key: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
@@ -105,7 +105,7 @@ impl Options {
     }
 
     pub fn open(&self, root: &Path, port: u16) -> Result<Auth> {
-        let token = std::env::var("HAWK_NATIVE_TOKEN").ok();
+        let token = std::env::var("HAWK_LOG_TOKEN").ok();
         self.open_with_token(root, port, token.as_deref())
     }
 
@@ -154,7 +154,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
 
-    const PUBLIC: &str = "https://scope.test";
+    const PUBLIC: &str = "https://logs.test";
     const ISSUER: &str = "https://apps.suite.test/";
     const TEAM: &str = "TTEST";
 
@@ -169,15 +169,15 @@ mod tests {
         options.public_url = Some(PUBLIC.into());
         assert_eq!(
             options.quack_uri(Some(9494)).unwrap(),
-            "quack:scope.test:443"
+            "quack:logs.test:443"
         );
-        options.public_url = Some("https://scope.test:8443/".into());
+        options.public_url = Some("https://logs.test:8443/".into());
         assert_eq!(
             options.quack_uri(Some(9494)).unwrap(),
-            "quack:scope.test:8443"
+            "quack:logs.test:8443"
         );
         for bad in [
-            "https://scope.test:99999",
+            "https://logs.test:99999",
             "https://a'b.test",
             "https://a&b.test",
         ] {
@@ -208,7 +208,7 @@ mod tests {
         let revoke = parse(&["token", "revoke", "--id", &token.id]);
         assert!(revoke.auth.handle_command(&revoke.data).unwrap());
         assert!(store.tokens(None).unwrap()[0].revoked_ms.is_some());
-        assert!(!dir.path().join("scope.duckdb").exists());
+        assert!(!dir.path().join("logs.duckdb").exists());
     }
 
     fn protected(auth: &Auth) -> Router {
@@ -250,7 +250,7 @@ mod tests {
                 ))
                 .header("host", host)
                 .header("origin", origin)
-                .header("x-hawk-scope", "browser")
+                .header("x-hawk-log-server", "browser")
                 .body(Body::empty())
                 .unwrap()
         };
@@ -305,7 +305,7 @@ mod tests {
             req.headers_mut().insert(key, value.parse().unwrap());
             assert_eq!(send(req).await, StatusCode::UNAUTHORIZED);
         }
-        for header in ["origin", "host", "x-hawk-scope"] {
+        for header in ["origin", "host", "x-hawk-log-server"] {
             let mut req = direct();
             req.headers_mut().remove(header);
             assert_eq!(send(req).await, StatusCode::UNAUTHORIZED);
@@ -577,7 +577,7 @@ mod tests {
             if path == "/mcp" {
                 assert_eq!(
                     response.headers()["www-authenticate"],
-                    r#"Bearer resource_metadata="https://scope.test/.well-known/oauth-protected-resource""#
+                    r#"Bearer resource_metadata="https://logs.test/.well-known/oauth-protected-resource""#
                 );
             }
         }

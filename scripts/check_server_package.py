@@ -23,13 +23,13 @@ def running(app, data, env):
     )
     try:
         message = process.stdout.readline().strip()
-        assert message.startswith("Hawk log server http://127.0.0.1:"), message
+        assert message.startswith("Hawk Log Server http://127.0.0.1:"), message
         port = int(message.rsplit(":", 1)[1])
 
         def request(path, body=None, expected=200, *, token=None, browser=False):
             headers = {"Authorization": "Bearer " + token} if token else {}
             if browser:
-                headers.update({"Origin": f"http://127.0.0.1:{port}", "X-Hawk-Scope": "browser"})
+                headers.update({"Origin": f"http://127.0.0.1:{port}", "X-Hawk-Log-Server": "browser"})
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
             try:
                 conn.request("GET" if body is None else "POST", path, body, headers)
@@ -59,8 +59,8 @@ def backup_to_local_remote(app, data, env):
     remote = root / "remote"
     state = root / "state"
     state.mkdir()
-    settings = dict(env, HAWK_SCOPE_DATA=str(data), HAWK_SCOPE_BACKUP_STAGING=str(root / "staging"),
-                    HAWK_SCOPE_BACKUP_REMOTE=str(remote), RUNTIME_DIRECTORY=str(state),
+    settings = dict(env, HAWK_LOG_DATA=str(data), HAWK_LOG_BACKUP_STAGING=str(root / "staging"),
+                    HAWK_LOG_BACKUP_REMOTE=str(remote), RUNTIME_DIRECTORY=str(state),
                     RCLONE_CONFIG=os.devnull)
     script = app.parent / "deploy/backup.sh"
     try:
@@ -94,16 +94,21 @@ def check(package, revision, check_remote):
         )
         assert unsafe.returncode and "Suite sign-in" in unsafe.stderr, unsafe.stderr
         with running(app, data, env) as request:
-            assert b'data-mode="local"' in request("/")
+            home = request("/")
+            assert b'data-mode="local"' in home
+            assert b"<title>Hawk Log Server</title>" in home
+            assert (data / "logs.duckdb").is_file()
             assert json.loads(request("/catalog", b"", browser=True))["entries"] == []
             request("/catalog", b"", 401)
             request("/manifest", b"[]", 401, browser=True)
 
-        env.update(HAWK_NATIVE_TOKEN=token, HAWK_SCOPE_PUBLIC_URL="https://scope.test",
-                   HAWK_SCOPE_SUITE_ISSUER="https://apps.suite.test/", HAWK_SCOPE_SUITE_TEAM="TTEST",
-                   HAWK_SCOPE_SUITE_PUBLIC_KEY=str(FIXTURES / "suite/public-key.pem"))
+        env.update(HAWK_LOG_TOKEN=token, HAWK_LOG_PUBLIC_URL="https://logs.test",
+                   HAWK_LOG_SUITE_ISSUER="https://apps.suite.test/", HAWK_LOG_SUITE_TEAM="TTEST",
+                   HAWK_LOG_SUITE_PUBLIC_KEY=str(FIXTURES / "suite/public-key.pem"))
         with running(app, data, env) as request:
             assert b'data-mode="team"' in request("/")
+            metadata = json.loads(request("/.well-known/oauth-protected-resource"))
+            assert metadata["resource_name"] == "Hawk Log Server"
             request("/catalog", b"", 401, browser=True)
             assert json.loads(request("/health")) == {"status": "ok", "revision": revision}
             for asset in ("/", "/console.css", "/console.js", "/logs.js", "/preview.mjs"):

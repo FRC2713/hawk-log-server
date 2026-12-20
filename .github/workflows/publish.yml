@@ -1,7 +1,7 @@
 name: Publish
 # Every push to main builds the Linux server, tests it, smoke-tests the packaged
 # archive, then publishes it as the GitHub release server-<12-character commit>,
-# marked latest. The server installs it itself with `sudo hawk-scope-update`
+# marked latest. The server installs it itself with `sudo hawk-log-server-update`
 # (deploy/update.sh), so a release existing is the evidence that the build passed.
 # Only the newest 20 server releases are kept. Running it by hand on another branch
 # builds and tests without publishing.
@@ -27,7 +27,7 @@ jobs:
       archive: ${{ steps.name.outputs.archive }}
       tag: ${{ steps.name.outputs.tag }}
     env:
-      HAWK_SCOPE_REVISION: ${{ github.sha }}
+      HAWK_LOG_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,7 +45,7 @@ jobs:
         id: name
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-          echo "archive=hawk-scope-server-$version-${GITHUB_SHA::12}-linux-amd64" >> "$GITHUB_OUTPUT"
+          echo "archive=hawk-log-server-$version-${GITHUB_SHA::12}-linux-amd64" >> "$GITHUB_OUTPUT"
           echo "tag=server-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
@@ -91,7 +91,7 @@ jobs:
   server-windows:
     runs-on: windows-2022
     env:
-      HAWK_SCOPE_REVISION: ${{ github.sha }}
+      HAWK_LOG_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -133,12 +133,12 @@ jobs:
         run: |
           gh release create "$TAG" "dist/$NAME.tar.gz" dist/SHA256SUMS \
             --target "$GITHUB_SHA" --latest --title "Server ${GITHUB_SHA::12}" \
-            --notes "Built from $GITHUB_SHA. Install it on the server with: sudo hawk-scope-update ${GITHUB_SHA::12}"
+            --notes "Built from $GITHUB_SHA. Install it on the server with: sudo hawk-log-server-update ${GITHUB_SHA::12}"
           # Keep the newest 20 server releases, enough to roll back.
           gh release list --limit 200 --json tagName,createdAt \
             --jq '[.[] | select(.tagName | startswith("server-"))] | sort_by(.createdAt) | reverse | .[20:] | .[].tagName' |
             while read -r old; do gh release delete "$old" --cleanup-tag --yes; done
           {
             echo "### Released $TAG"
-            echo "Install it on the server with: sudo hawk-scope-update ${GITHUB_SHA::12}"
+            echo "Install it on the server with: sudo hawk-log-server-update ${GITHUB_SHA::12}"
           } >> "$GITHUB_STEP_SUMMARY"

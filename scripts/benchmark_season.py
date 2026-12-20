@@ -203,7 +203,7 @@ def run(args, root):
             simultaneous(sql, expected)
             times = [ms for _ in range(args.rounds) for ms, _, _ in simultaneous(sql, expected)]
             report(label, times)
-    print(f"Database {(data / 'scope.duckdb').stat().st_size:,} bytes")
+    print(f"Database {(data / 'logs.duckdb').stat().st_size:,} bytes")
 
 
 if __name__ == "__main__":

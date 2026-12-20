@@ -2,7 +2,7 @@
 //!
 //! The Hawk suite gateway (Caddy with caddy-security) signs people in with Slack
 //! and keeps the session in the `AUTHP_ACCESS_TOKEN` cookie, an RSA-signed JWT.
-//! Hawk Scope checks that signature itself with the gateway's public key, along
+//! Hawk Log Server checks that signature itself with the gateway's public key, along
 //! with the issuer, audience, expiry, Slack workspace and the `suite/member` role.
 //! A request that reaches the server without passing the gateway therefore can't
 //! claim to be anyone, whatever headers it sends.

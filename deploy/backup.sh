@@ -10,19 +10,19 @@
 # The systemd unit pauses the writer only for the local snapshot.
 set -eu
 
-: "${HAWK_SCOPE_DATA:?Set HAWK_SCOPE_DATA in /etc/hawk-scope/serve.env}"
-: "${HAWK_SCOPE_BACKUP_REMOTE:?Set HAWK_SCOPE_BACKUP_REMOTE in /etc/hawk-scope/backup.env}"
-staging=${HAWK_SCOPE_BACKUP_STAGING:-/var/lib/hawk-scope/backup-staging}
-case $staging in /?*) ;; *) echo "HAWK_SCOPE_BACKUP_STAGING must be an absolute path" >&2; exit 2 ;; esac
+: "${HAWK_LOG_DATA:?Set HAWK_LOG_DATA in /etc/hawk-log-server/serve.env}"
+: "${HAWK_LOG_BACKUP_REMOTE:?Set HAWK_LOG_BACKUP_REMOTE in /etc/hawk-log-server/backup.env}"
+staging=${HAWK_LOG_BACKUP_STAGING:-/var/lib/hawk-log-server/backup-staging}
+case $staging in /?*) ;; *) echo "HAWK_LOG_BACKUP_STAGING must be an absolute path" >&2; exit 2 ;; esac
 bin=$(dirname "$(readlink -f "$0")")/../hawk-log-server
-state=${RUNTIME_DIRECTORY:?Run through hawk-scope-backup.service}
+state=${RUNTIME_DIRECTORY:?Run through hawk-log-server-backup.service}
 
 case ${1:-} in
 snapshot)
     mkdir -p "$staging"
     work=$(mktemp -d "$staging/backup-XXXXXXXX")
     printf '%s\n' "$work" > "$state/work"
-    "$bin" --data "$HAWK_SCOPE_DATA" --backup-to "$work/snapshot"
+    "$bin" --data "$HAWK_LOG_DATA" --backup-to "$work/snapshot"
     exit 0
     ;;
 upload)
@@ -41,7 +41,7 @@ cleanup)
 *) echo "Expected snapshot, upload or cleanup" >&2; exit 2 ;;
 esac
 
-remote=${HAWK_SCOPE_BACKUP_REMOTE%/}
+remote=${HAWK_LOG_BACKUP_REMOTE%/}
 case $remote in *:) ;; *) remote=$remote/ ;; esac
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 echo "Uploading new originals"

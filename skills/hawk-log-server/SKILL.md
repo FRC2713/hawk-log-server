@@ -1,6 +1,6 @@
 ---
-name: hawk-scope
-description: Analyze FRC robot telemetry from WPILog and Hoot files with a connected Hawk log server over MCP.
+name: hawk-log-server
+description: Analyze FRC robot telemetry from WPILog and Hoot files with a connected Hawk Log Server over MCP.
 ---
 
 Use the Hawk MCP tools for both event laptops and team hosts. If the tools are unavailable, help the user connect their MCP client to the server's /mcp endpoint. Keep credentials out of messages, SQL and reports.

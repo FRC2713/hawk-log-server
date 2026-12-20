@@ -1,4 +1,4 @@
-# Hawk log server
+# Hawk Log Server
 
 Use the same executable on an event laptop and a central host. Either can import and query logs on its own. The laptop can push original files and metadata when connectivity returns. There is no shared database file, replica or local background service.
 
@@ -21,7 +21,7 @@ cargo build --release --locked
 
 Open [the local library](http://127.0.0.1:8787). A new local library works without a token or internet connection. Stop the server with Ctrl+C and reuse the same data directory next time. Pass --port to choose another port.
 
-If you already created personal tokens or set HAWK_NATIVE_TOKEN, the server requests a token by default. To use the browser directly on a trusted laptop while retaining credentials for MCP and Quack, add --local to the server command. The header will say **Local library**. The option cannot be combined with team sign-in.
+If you already created personal tokens or set HAWK_LOG_TOKEN, the server requests a token by default. To use the browser directly on a trusted laptop while retaining credentials for MCP and Quack, add --local to the server command. The header will say **Local library**. The option cannot be combined with team sign-in.
 
 Local mode trusts the machine. Anyone able to make local requests can potentially read or change this library, including uploading logs to a configured cloud destination. The default listener is on IPv4 loopback. A team listener on another interface requires `--bind` and all four Suite settings. The local browser API checks the peer, Host, Origin, port and a request header. It rejects forwarded requests. Never proxy a local instance. Use a separate, authenticated server for team access.
 
@@ -74,7 +74,7 @@ Timing is read-only. Each server derives it from its own recordings, including o
 
 ## Team access and MCP
 
-Use a separate personal token for each laptop or script. A shared HAWK_NATIVE_TOKEN is optional. These commands work while the server is running. Save the secret returned by create immediately. The list command shows the ID needed to revoke it.
+Use a separate personal token for each laptop or script. A shared HAWK_LOG_TOKEN is optional. These commands work while the server is running. Save the secret returned by create immediately. The list command shows the ID needed to revoke it.
 
 ~~~powershell
 $server = './target/release/hawk-log-server.exe'
@@ -88,10 +88,10 @@ The server keeps token hashes, OAuth clients and grants in access.sqlite, separa
 For Hawk suite sign-in, set all four options below. The existing gateway signs members in through Slack. Protect the console, its assets, /tokens and /oauth/authorize. Preserve Host and Origin. Forward the Suite cookie only for browser requests without Authorization. See the [deployment instructions](deploy/README.md) for the WireGuard listener and gateway routes. Use a dedicated HTTPS origin. The signed cookie is verified against the gateway issuer, public key, workspace, audience and member role. After sign-in, **Tokens** lists your active personal tokens. Choose **Create token**, name it and copy the secret before closing the dialog. Choose **Revoke** beside a token and confirm to remove its access. Servers without suite sign-in use the CLI for token management.
 
 ~~~powershell
-$env:HAWK_SCOPE_PUBLIC_URL = 'https://logs.example.org'
-$env:HAWK_SCOPE_SUITE_ISSUER = 'https://apps.example.org/'
-$env:HAWK_SCOPE_SUITE_TEAM = 'T01234567'
-$env:HAWK_SCOPE_SUITE_PUBLIC_KEY = './suite-public-key.pem'
+$env:HAWK_LOG_PUBLIC_URL = 'https://logs.example.org'
+$env:HAWK_LOG_SUITE_ISSUER = 'https://apps.example.org/'
+$env:HAWK_LOG_SUITE_TEAM = 'T01234567'
+$env:HAWK_LOG_SUITE_PUBLIC_KEY = './suite-public-key.pem'
 & $server --data "$HOME/hawk-team-logs"
 ~~~
 
@@ -112,11 +112,11 @@ INSTALL quack;
 & $server --data "$HOME/hawk-team-logs" --quack-port 9494
 ~~~
 
-Open **SQL** and select **Connect to DuckDB** to copy the server address and a Python or DuckDB CLI example. Use a personal token. On the team server, the address uses the public HTTPS hostname and port. For a local library it uses loopback. Omit `--quack-port` to disable the listener and hide this option.
+Open **SQL** and select **Connect to DuckDB** to copy the server address and a Python or DuckDB CLI example. The CLI reads your personal token from `HAWK_LOG_CLIENT_TOKEN`. Keep it separate from the server’s shared `HAWK_LOG_TOKEN`. On the team server, the address uses the public HTTPS hostname and port. For a local library it uses loopback. Omit `--quack-port` to disable the listener and hide this option.
 
 To build a release, run `python scripts/package_application.py --binary <executable> --output <new-directory>`. The packager checks extension hashes against pinned values. Add `--extensions <directory>` to package from local files without downloading.
 
-Use the authenticated loopback endpoint, an SSH tunnel or an HTTPS reverse proxy forwarding POST /quack to its dedicated port. Keep the service on a trusted network. The listener shares scope.duckdb with the running process. Do not start another server on that file. This Python example avoids saving a token in shell history.
+Use the authenticated loopback endpoint, an SSH tunnel or an HTTPS reverse proxy forwarding POST /quack to its dedicated port. Keep the service on a trusted network. The listener shares logs.duckdb with the running process. Do not start another server on that file. This Python example avoids saving a token in shell history.
 
 ~~~python
 import duckdb, getpass
@@ -138,8 +138,8 @@ Start a second instance on the team host using its own data directory and a pers
 On the event laptop, set these variables before starting the server. The URL is the origin of the central **hawk-log-server**. The credential is read by the laptop process, never returned to the browser or saved in DuckDB.
 
 ~~~powershell
-$env:HAWK_CLOUD_URL = 'https://logs.example.org'
-$env:HAWK_CLOUD_TOKEN = Read-Host 'Team server token' -MaskInput
+$env:HAWK_LOG_CLOUD_URL = 'https://logs.example.org'
+$env:HAWK_LOG_CLOUD_TOKEN = Read-Host 'Team server token' -MaskInput
 ./target/release/hawk-log-server.exe --data "$HOME/hawk-logs"
 ~~~
 
@@ -154,7 +154,7 @@ In **Library**, open **Cloud uploads**, check the destination, and select **Uplo
 
 ## Storage and SQL
 
-The data directory contains scope.duckdb and originals named by their SHA-256 digest and extension. Keep both. SQL is the read interface. Use the browser or authenticated endpoints for writes.
+The data directory contains `logs.duckdb` and originals named by their SHA-256 digest and extension. Keep both. SQL is the read interface. Use the browser or authenticated endpoints for writes.
 
 | Relation | Contents |
 |---|---|
@@ -242,13 +242,13 @@ The catalog, browser queries and MCP reads use separate connections to see commi
 
 | Option | Environment variable | Default |
 | --- | --- | --- |
-| `--threads` | `HAWK_NATIVE_THREADS` | 4 |
-| `--memory-mib` | `HAWK_NATIVE_MEMORY_MIB` | 512 |
-| `--spill-mib` | `HAWK_NATIVE_SPILL_MIB` | 512 |
-| `--query-slots` | `HAWK_NATIVE_QUERY_SLOTS` | 4 |
-| `--quack-port` | `HAWK_QUACK_PORT` | Disabled |
-| `--quack-connections` | `HAWK_QUACK_CONNECTIONS` | 16 |
-| `--quack-extensions` | `HAWK_QUACK_EXTENSIONS` | Bundled files, then the DuckDB cache |
+| `--threads` | `HAWK_LOG_THREADS` | 4 |
+| `--memory-mib` | `HAWK_LOG_MEMORY_MIB` | 512 |
+| `--spill-mib` | `HAWK_LOG_SPILL_MIB` | 512 |
+| `--query-slots` | `HAWK_LOG_QUERY_SLOTS` | 4 |
+| `--quack-port` | `HAWK_LOG_QUACK_PORT` | Disabled |
+| `--quack-connections` | `HAWK_LOG_QUACK_CONNECTIONS` | 16 |
+| `--quack-extensions` | `HAWK_LOG_QUACK_EXTENSIONS` | Bundled files, then the DuckDB cache |
 
 To exercise concurrent readers from a source checkout, install `duckdb==2.0.0` for Python. Run each command separately under an OS memory cap. Both use disposable libraries. The benchmark compares raw reads and summaries and checks that clients can see committed recordings during uploads.
 

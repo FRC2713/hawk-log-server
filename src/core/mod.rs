@@ -143,6 +143,8 @@ impl From<hoot_polars::HootError> for Error {
         Self::new("decode", e)
     }
 }
+pub const DATABASE_FILE: &str = "logs.duckdb";
+
 /// Reject backup and unrelated library directories before creating any files.
 fn check_data_directory(root: &Path) -> Result<()> {
     for marker in ["catalog.sqlite", "lake.duckdb", "manifest.json"] {
@@ -153,6 +155,24 @@ fn check_data_directory(root: &Path) -> Result<()> {
             ));
         }
     }
+    // Don't silently start an empty library alongside an existing database.
+    if root.is_dir() && !root.join(DATABASE_FILE).try_exists()? {
+        for entry in std::fs::read_dir(root)? {
+            let file = entry?.path();
+            if file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("duckdb"))
+            {
+                return Err(Error::new(
+                    "invalid_directory",
+                    format!(
+                        "Found a different database at {}. Choose an empty directory or a library containing {DATABASE_FILE}.",
+                        file.display()
+                    ),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -161,7 +181,7 @@ pub fn address(base: &str) -> Result<String> {
     let invalid = || {
         Error::new(
             "invalid_arguments",
-            "Give the server's address without a path, such as https://scope.example.org",
+            "Give the server's address without a path, such as https://logs.example.org",
         )
     };
     let (host, secure) = match (base.strip_prefix("https://"), base.strip_prefix("http://")) {

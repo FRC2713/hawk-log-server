@@ -45,7 +45,7 @@ def server(exe, data, extensions, max_connections=None):
     with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True, creationflags=flags) as proc:
         try:
             banner = proc.stdout.readline().strip()
-            assert banner.startswith("Hawk log server http://127.0.0.1:"), banner
+            assert banner.startswith("Hawk Log Server http://127.0.0.1:"), banner
             yield int(banner.split(":")[-1]), f"quack:127.0.0.1:{port}"
         finally:
             if proc.poll() is None:
@@ -198,8 +198,8 @@ def main(exe, extensions, root, nginx=None):
             conn.request("GET", "/health")
             health = json.loads(response(conn))
             assert health["status"] == "ok", health
-            if os.environ.get("HAWK_SCOPE_REVISION"):
-                assert health["revision"] == os.environ["HAWK_SCOPE_REVISION"], health
+            if os.environ.get("HAWK_LOG_REVISION"):
+                assert health["revision"] == os.environ["HAWK_LOG_REVISION"], health
             conn.request("GET", "/")
             assert f'data-quack="{quack}"' in response(conn).decode()
         print("PASS health and advertised Quack address")

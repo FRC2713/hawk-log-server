@@ -87,6 +87,8 @@ async fn transport_requires_auth_and_exposes_guides() {
     )
     .await;
     assert_eq!(init["protocolVersion"], "2025-06-18");
+    assert_eq!(init["serverInfo"]["name"], "hawk-log-server");
+    assert_eq!(init["serverInfo"]["title"], "Hawk Log Server");
     let listed = rpc(&router, "tools/list", json!({})).await;
     let tools = listed["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 12);
@@ -97,7 +99,16 @@ async fn transport_requires_auth_and_exposes_guides() {
         );
     }
     let resources = rpc(&router, "resources/list", json!({})).await;
-    for resource in resources["resources"].as_array().unwrap() {
+    let resources = resources["resources"].as_array().unwrap();
+    assert!(!resources.is_empty());
+    for resource in resources {
+        assert_eq!(
+            resource["uri"],
+            format!(
+                "hawk-log-server://guide/{}",
+                resource["name"].as_str().unwrap()
+            )
+        );
         let read = rpc(&router, "resources/read", json!({"uri":resource["uri"]})).await;
         let tool = rpc(
             &router,
