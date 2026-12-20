@@ -1,9 +1,9 @@
-//! Keep the decoder's Arrow buffers for sequences, timestamps and values.
-//! Only the mapping from decoder IDs to catalog keys is local to the server.
+//! Reuse decoder buffers for general samples. Cluster high-rate Hoot doubles
+//! by signal within bounded windows so DuckDB can skip unrelated row groups.
 use super::*;
 use duckdb::arrow::{
-    array::{ArrayRef, AsArray, Int64Array, StringArray, StringBuilder},
-    datatypes::{DataType, Int64Type, UInt32Type},
+    array::{ArrayRef, AsArray, Float64Array, Int64Array, StringArray, StringBuilder},
+    datatypes::{DataType, Float64Type, Int64Type, UInt32Type},
     record_batch::RecordBatch,
 };
 use std::collections::hash_map::Entry as Slot;
@@ -25,6 +25,7 @@ fn decoder_revisions_match_cargo_pins() {
 }
 
 const BATCH_ROWS: usize = 32 * 1024;
+const WINDOW_ROWS: i64 = 64 * BATCH_ROWS as i64;
 
 fn batch<const N: usize>(columns: [(&str, ArrayRef); N]) -> Result<RecordBatch> {
     RecordBatch::try_from_iter(columns).map_err(|e| Error::new("arrow", e))
@@ -293,6 +294,79 @@ impl<'a> StringStates<'a> {
     }
 }
 
+// The decoder emits updates of each type in sequence order. Bucketing by the
+// dense schema index preserves that order, including ties in the timestamps.
+// Limit the window by source sequence so time-range scans retain locality.
+struct Doubles<'a> {
+    appender: duckdb::Appender<'a>,
+    base: i64,
+    window: i64,
+    groups: Vec<Vec<(i64, i64, f64)>>,
+}
+
+impl<'a> Doubles<'a> {
+    fn new(conn: &'a Connection, base: i64, fields: usize) -> Result<Self> {
+        Ok(Self {
+            appender: conn.appender_to_db("hoot_doubles", "telemetry")?,
+            base,
+            window: 0,
+            groups: vec![Vec::new(); fields],
+        })
+    }
+
+    fn append(
+        &mut self,
+        updates: &RecordBatch,
+        fields: impl Iterator<Item = usize>,
+        c: &Control,
+    ) -> Result<()> {
+        let sequences = updates["source_sequence"]
+            .as_primitive::<Int64Type>()
+            .values();
+        let times = updates["source_time_us"]
+            .as_primitive::<Int64Type>()
+            .values();
+        let values = updates["value"].as_primitive::<Float64Type>().values();
+        for (row, field) in fields.enumerate() {
+            let sequence = sequences[row];
+            let window = sequence / WINDOW_ROWS;
+            if window != self.window {
+                self.emit(c)?;
+                self.window = window;
+            }
+            self.groups[field].push((sequence, times[row], values[row]));
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, c: &Control) -> Result<()> {
+        for (index, group) in self.groups.iter_mut().enumerate() {
+            // Drop each bucket after writing it. Different signals can dominate
+            // successive windows, so retaining peak capacities is unbounded.
+            for rows in std::mem::take(group).chunks(BATCH_ROWS) {
+                c.check()?;
+                let keys = Int64Array::from_value(self.base + index as i64, rows.len());
+                let sequences = Int64Array::from_iter_values(rows.iter().map(|r| r.0));
+                let times = Int64Array::from_iter_values(rows.iter().map(|r| r.1));
+                let values = Float64Array::from_iter_values(rows.iter().map(|r| r.2));
+                self.appender.append_record_batch(batch([
+                    ("field_key", Arc::new(keys) as ArrayRef),
+                    ("source_sequence", Arc::new(sequences)),
+                    ("source_time_us", Arc::new(times)),
+                    ("value_double", Arc::new(values)),
+                ])?)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, c: &Control) -> Result<()> {
+        self.emit(c)?;
+        self.appender.flush()?;
+        Ok(())
+    }
+}
+
 pub(super) fn write_hoot(
     conn: &Connection,
     source: &str,
@@ -334,13 +408,13 @@ pub(super) fn write_hoot(
         if s.original_type == "double" {
             dictionary.append_row(params![key, source, id])?;
         }
-        signals.insert(s.raw_id, (key, id, &s.original_type));
+        signals.insert(s.raw_id, (i, id, &s.original_type));
     }
     fields.flush()?;
     dictionary.flush()?;
     let mut writer = Samples::new(conn, source);
     let mut strings = StringStates::new(conn, source)?;
-    let mut doubles = conn.appender_to_db("hoot_doubles", "telemetry")?;
+    let mut doubles = Doubles::new(conn, base, signals.len())?;
     let mut stats = Stats {
         recorded_year: event::clock_year(reader.header().start_time_unix_seconds as i64),
         ..Stats::default()
@@ -350,13 +424,7 @@ pub(super) fn write_hoot(
         let updates = updates?;
         let raw = updates["raw_id"].as_primitive::<UInt32Type>().values();
         if updates["value"].data_type() == &DataType::Float64 {
-            let keys = Int64Array::from_iter_values(raw.iter().map(|id| signals[id].0));
-            doubles.append_record_batch(batch([
-                ("field_key", Arc::new(keys) as ArrayRef),
-                ("source_sequence", updates["source_sequence"].clone()),
-                ("source_time_us", updates["source_time_us"].clone()),
-                ("value_double", updates["value"].clone()),
-            ])?)?;
+            doubles.append(&updates, raw.iter().map(|id| signals[id].0), c)?;
         } else if updates["value"].data_type() == &DataType::Utf8 && strings.accepting() {
             strings.append(&updates, |id| &signals[&id].1)?;
         } else {
@@ -368,7 +436,7 @@ pub(super) fn write_hoot(
         }
         stats.observe(&updates);
     }
-    doubles.flush()?;
+    doubles.finish(c)?;
     strings.finish()?;
     writer.finish()?;
     let unsupported = report
@@ -384,4 +452,66 @@ pub(super) fn write_hoot(
     )?;
     c.check()?;
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doubles_cluster_across_batches_and_flush_the_final_window() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(include_str!("schema.sql"))?;
+        let c = Control::default();
+        let mut doubles = Doubles::new(&conn, 40, 3)?;
+        let updates = |seq: Vec<i64>, time: Vec<i64>, values: Vec<f64>| {
+            batch([
+                (
+                    "source_sequence",
+                    Arc::new(Int64Array::from(seq)) as ArrayRef,
+                ),
+                ("source_time_us", Arc::new(Int64Array::from(time))),
+                ("value", Arc::new(Float64Array::from(values))),
+            ])
+        };
+        doubles.append(
+            &updates(vec![0, 2], vec![13, 12], vec![2.5, -1.0])?,
+            [2, 0].into_iter(),
+            &c,
+        )?;
+        doubles.append(
+            &updates(
+                vec![4, WINDOW_ROWS - 1, WINDOW_ROWS, WINDOW_ROWS + 1],
+                vec![13, 9, 20, 21],
+                vec![3.5, -2.0, 7.75, 9.0],
+            )?,
+            [2, 0, 2, 0].into_iter(),
+            &c,
+        )?;
+        doubles.finish(&c)?;
+
+        let mut stmt = conn.prepare("SELECT * FROM telemetry.hoot_doubles ORDER BY rowid")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, f64>(3)?,
+                ))
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        assert_eq!(
+            rows,
+            [
+                (40, 2, 12, -1.0),
+                (40, WINDOW_ROWS - 1, 9, -2.0),
+                (42, 0, 13, 2.5),
+                (42, 4, 13, 3.5),
+                (40, WINDOW_ROWS + 1, 21, 9.0),
+                (42, WINDOW_ROWS, 20, 7.75),
+            ]
+        );
+        Ok(())
+    }
 }

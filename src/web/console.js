@@ -56,6 +56,19 @@ for (const button of document.querySelectorAll('[data-close]')) {
   button.onclick = () => button.closest('dialog').close();
 }
 
+async function copyText(element) {
+  try {
+    await navigator.clipboard.writeText(element.textContent);
+    return 'Copied';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    return 'Use Copy on the selected text';
+  }
+}
+
 function tokenPage() {
   markPage('tokens');
   el('createToken').prepend(icon('plus'));
@@ -79,16 +92,7 @@ function tokenPage() {
   if (!code) return;
   el('secret').append(...el('notice').childNodes);
   el('copy').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(code.textContent);
-      el('copy').textContent = 'Copied';
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      el('copy').textContent = 'Use Copy on the selected text';
-    }
+    el('copy').textContent = await copyText(code);
   };
   const clearSecret = () => el('secret').replaceChildren();
   window.addEventListener('pagehide',clearSecret);

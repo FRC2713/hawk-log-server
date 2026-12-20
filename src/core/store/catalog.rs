@@ -2,9 +2,77 @@
 //! season identify the robot. A session label is unique within that robot.
 //! Timing is derived locally and is never part of the editable metadata.
 //! The caller wraps each write and its conflict checks in one transaction.
-use super::{Connection, Entry, Error, Result, derived_id, params};
+use super::{
+    Connection, Entry, Error, Reader, Recording, Remote, Result, UploadStatus, batches, derived_id,
+    params, transfer,
+};
 use duckdb::{OptionalExt, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Serialize)]
+pub struct Catalog {
+    pub recordings: HashMap<String, Recording>,
+    pub entries: Vec<Entry>,
+    pub uploads: Vec<UploadStatus>,
+    pub cloud: Option<String>,
+}
+
+impl Reader {
+    /// Read all three lists from the same committed snapshot, even during an import or push.
+    pub fn catalog(&self, cloud: Option<&Remote>) -> Result<Catalog> {
+        let tx = self.conn.unchecked_transaction()?;
+        let entries = entries(&tx)?;
+        let uploads = match cloud {
+            Some(remote) => transfer::current_statuses(&tx, remote, &entries)?,
+            None => Vec::new(),
+        };
+        let recordings = tx
+            .prepare(
+                "SELECT sha256, source_id, session_id, robot_id, event, match_number,
+                observations, start_us, end_us, offset_us, event_code, source_label,
+                reference_source_id, alignment_method, residual_us, alignment_warning,
+                decoder_revision, declarations, unsupported_frames, out_of_order_frames, recovered_tail, format
+                FROM sources",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    Recording {
+                        source_id: row.get(1)?,
+                        source_label: row.get(11)?,
+                        session_id: row.get(2)?,
+                        robot_id: row.get(3)?,
+                        event: row.get(4)?,
+                        event_code: row.get(10)?,
+                        match_number: row.get(5)?,
+                        observations: row.get(6)?,
+                        duration_us: row.get::<_, i64>(8)?.saturating_sub(row.get(7)?),
+                        offset_us: row.get(9)?,
+                        reference_source_id: row.get(12)?,
+                        alignment_method: row.get(13)?,
+                        residual_us: row.get(14)?,
+                        alignment_warning: row.get(15)?,
+                        decoder_revision: row.get(16)?,
+                        declarations: row.get(17)?,
+                        unsupported_frames: row.get(18)?,
+                        out_of_order_frames: row.get(19)?,
+                        recovered_tail: row.get(20)?,
+                        current_revision: if row.get::<_, String>(21)? == "hoot" {
+                            batches::HOOT_REV
+                        } else { batches::WPILOG_REV },
+                    },
+                ))
+            })?
+            .collect::<duckdb::Result<_>>()?;
+        Ok(Catalog {
+            recordings,
+            entries,
+            uploads,
+            cloud: cloud.map(|remote| remote.url().to_owned()),
+        })
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

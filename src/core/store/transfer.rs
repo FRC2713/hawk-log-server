@@ -167,48 +167,42 @@ fn batch(entries: &[Entry]) -> Result<(Vec<u8>, usize)> {
     Ok((bytes, count))
 }
 
-impl Store {
-    #[cfg(test)]
-    pub fn statuses(&self, remote: &Remote) -> Result<Vec<UploadStatus>> {
-        self.current_statuses(remote, &self.entries()?)
-    }
-
-    pub fn current_statuses(
-        &self,
-        remote: &Remote,
-        entries: &[Entry],
-    ) -> Result<Vec<UploadStatus>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT sha256, fingerprint, status, message FROM uploads WHERE remote=?")?;
-        let mut saved = stmt
-            .query_map([remote.url()], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    (
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ),
-                ))
-            })?
-            .collect::<duckdb::Result<HashMap<_, _>>>()?;
-        entries
-            .iter()
-            .map(|entry| {
-                let (status, message) = match saved.remove(&entry.sha256) {
-                    Some((key, status, message)) if key == fingerprint(entry)? => (status, message),
-                    _ => ("pending".to_owned(), String::new()),
-                };
-                Ok(UploadStatus {
-                    sha256: entry.sha256.clone(),
-                    status,
-                    message,
-                })
+pub(super) fn current_statuses(
+    conn: &Connection,
+    remote: &Remote,
+    entries: &[Entry],
+) -> Result<Vec<UploadStatus>> {
+    let mut stmt =
+        conn.prepare("SELECT sha256, fingerprint, status, message FROM uploads WHERE remote=?")?;
+    let mut saved = stmt
+        .query_map([remote.url()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ),
+            ))
+        })?
+        .collect::<duckdb::Result<HashMap<_, _>>>()?;
+    entries
+        .iter()
+        .map(|entry| {
+            let (status, message) = match saved.remove(&entry.sha256) {
+                Some((key, status, message)) if key == fingerprint(entry)? => (status, message),
+                _ => ("pending".to_owned(), String::new()),
+            };
+            Ok(UploadStatus {
+                sha256: entry.sha256.clone(),
+                status,
+                message,
             })
-            .collect()
-    }
+        })
+        .collect()
+}
 
+impl Store {
     fn record_upload(
         &self,
         remote: &Remote,
@@ -280,6 +274,6 @@ impl Store {
             }
             rest = remaining;
         }
-        self.current_statuses(remote, &entries)
+        current_statuses(&self.conn, remote, &entries)
     }
 }

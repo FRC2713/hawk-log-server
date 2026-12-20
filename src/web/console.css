@@ -46,6 +46,10 @@ summary{cursor:pointer;font-weight:600}
 details p{font-size:14px}
 dialog{border:1px solid var(--line);border-radius:14px;color:inherit;width:min(94%,480px);padding:25px;box-shadow:0 15px 80px #112f3133}
 dialog::backdrop{background:#0e252952}
+#duckdb{width:min(94%,680px)}
+#duckdb .stack{grid-template-columns:minmax(0,1fr)}
+#duckdb pre{margin:0}
+#quackExample{display:block;padding:12px;white-space:pre-wrap}
 dialog .tools{justify-content:flex-end}
 dialog .tools{margin-top:8px}
 [hidden]{display:none!important}

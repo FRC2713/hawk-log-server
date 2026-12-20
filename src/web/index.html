@@ -8,7 +8,7 @@
 <script src="/console.js" defer></script>
 <script src="/logs.js" type="module"></script>
 </head>
-<body data-mode="{{mode}}">
+<body data-mode="{{mode}}" data-quack="{{quack}}">
 <header><div id="identity"></div></header>
 <main class="wrap">
   <output id="notice"></output>
@@ -113,7 +113,7 @@
   </dialog>
 
   <section id="sql" hidden>
-    <h1>SQL</h1>
+    <div class="row"><h1>SQL</h1><button id="openDuckDB" hidden>Connect to DuckDB</button></div>
     <p>Run a read-only query against this library.</p>
     <form id="query" class="card pad stack">
       <label>Example<select id="examples"></select></label>
@@ -122,6 +122,27 @@
     </form>
     <div class="card scroll" id="results" hidden></div>
   </section>
+  <dialog id="duckdb" aria-labelledby="duckdbTitle">
+    <div class="stack">
+      <div class="row"><h2 id="duckdbTitle">Connect to DuckDB</h2><button class="flat" data-close>Close</button></div>
+      <div class="row"><code id="quackAddress"></code><button id="copyAddress">Copy address</button></div>
+      <div>
+        <p>Use a personal token to run read-only queries on this library.</p>
+        <a id="quackTeam" href="/tokens" target="_blank" rel="noopener" hidden>Manage tokens</a>
+        <details id="quackCli" hidden>
+          <summary>Create a personal token</summary>
+          <p>On the server, replace PATH with the log server directory and run</p>
+          <code>hawk-log-server --data PATH token create --name DuckDB</code>
+        </details>
+      </div>
+      <div>
+        <label>Client<select id="quackClient"><option value="python">Python</option><option value="sql">DuckDB CLI</option></select></label>
+        <p id="quackHelp"></p>
+      </div>
+      <pre><code id="quackExample"></code></pre>
+      <div class="tools"><output id="copyStatus"></output><button class="primary" id="copyExample"></button></div>
+    </div>
+  </dialog>
 </main>
 </body>
 </html>

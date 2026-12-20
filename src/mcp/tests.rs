@@ -24,7 +24,7 @@ fn server() -> (tempfile::TempDir, Router) {
     )
     .unwrap();
     let auth = Auth::local(dir.path(), TOKEN).unwrap();
-    (dir, App::new(db, auth, None).unwrap().router())
+    (dir, App::new(db, auth, None).unwrap().router(""))
 }
 
 async fn rpc(router: &Router, method: &str, params: Value) -> Value {
@@ -132,6 +132,16 @@ async fn discovery_and_queries_use_native_catalog() {
     assert_eq!(by_event["data"]["rows"][0][2], "Coach's test");
     let fields = invoke(&router, "find_fields", json!({"robot":robot,"text":"X"})).await;
     assert_eq!(fields["data"]["rows"][0][0], "x", "{fields}");
+    let summary = invoke(
+        &router,
+        "query",
+        json!({"sql": "SELECT event_code, finite_count, min_value, max_value FROM signal_summaries WHERE name='x'"}),
+    )
+    .await;
+    assert_eq!(
+        summary["data"]["rows"],
+        json!([["2026txfor", "2", 1.0, 2.0]])
+    );
     for kind in ["robots", "sessions", "sources", "fields", "alignments"] {
         let catalog = invoke(&router, "catalog", json!({"kind":kind,"robot":robot})).await;
         assert!(catalog["data"]["rows"][0].is_array(), "{kind}: {catalog}");

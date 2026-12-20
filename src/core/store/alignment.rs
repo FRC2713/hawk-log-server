@@ -475,7 +475,7 @@ mod tests {
             offset(&db, &reference).unwrap(),
         );
         let check_evidence = |db: &Store| {
-            let logs = db.recordings().unwrap();
+            let logs = db.reader().unwrap().catalog(None).unwrap().recordings;
             let reference = logs
                 .values()
                 .find(|r| r.alignment_method.as_deref() == Some("source_reference"))
@@ -593,7 +593,7 @@ mod tests {
         fixture::transitions(&path, &[0, 2, 4, 6]);
         let unrelated = upload(&mut db, &path, "Q5");
         assert_eq!(offset(&db, &unrelated), None);
-        let logs = db.recordings().unwrap();
+        let logs = db.reader().unwrap().catalog(None).unwrap().recordings;
         assert_eq!(
             logs[&unrelated].alignment_warning.as_deref(),
             Some("No matching clock evidence")

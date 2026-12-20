@@ -70,7 +70,16 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub fn restore(backup: &Path, target: &Path) -> Result<usize> {
+        Self::restore_with_options(backup, target, DatabaseOptions::default())
+    }
+
+    pub fn restore_with_options(
+        backup: &Path,
+        target: &Path,
+        options: DatabaseOptions,
+    ) -> Result<usize> {
         let file = File::open(backup.join("manifest.json"))?;
         let manifest: Manifest = serde_json::from_reader(BufReader::new(file))
             .map_err(|e| Error::new("invalid_backup", e))?;
@@ -78,7 +87,7 @@ impl Store {
             return Err(Error::new("invalid_backup", "Unsupported backup version."));
         }
         publish(target, |dir| {
-            let mut db = Self::open(dir)?;
+            let mut db = Self::open_with_options(dir, options)?;
             let count = manifest.entries.len();
             for entry in manifest.entries {
                 let bytes = read_original(&backup.join("originals"), &entry)?;

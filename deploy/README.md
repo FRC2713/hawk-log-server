@@ -7,7 +7,7 @@ container dials out to, so nothing at home is opened to the internet. Nightly
 backups go to Cloudflare R2.
 
 ```
-Internet ─▶ Linode: Caddy ─▶ hawk-scope-link 10.88.0.1 ◀─ WireGuard, dialed from home ─ 10.88.0.2 LXC: hawk-log-server :8750
+Internet ─▶ Linode: Caddy ─▶ hawk-scope-link 10.88.0.1 ◀─ WireGuard, dialed from home ─ 10.88.0.2 LXC: nginx :8750
 ```
 
 Everything here runs once, by hand, except upgrades and the nightly backup.
@@ -25,7 +25,9 @@ since systemd's sandboxing needs it.
 Inside the container:
 
 ```sh
-apt update && apt install -y curl rclone python3 ca-certificates wireguard-tools iptables openssh-server
+apt update && apt install -y curl rclone python3 ca-certificates wireguard-tools iptables openssh-server nginx
+rm -f /etc/nginx/sites-enabled/default
+systemctl reload nginx
 ```
 
 ## 2. Install
@@ -63,6 +65,8 @@ Edit `/etc/hawk-scope/serve.env`:
 
 Use `HAWK_SCOPE_DATA=/var/lib/hawk-scope/logs` for a fresh library. The server creates the directory on first use. Import original logs from the browser.
 
+Keep `HAWK_QUACK_PORT=9494` and `HAWK_QUACK_EXTENSIONS=/opt/hawk-scope/current/extensions` for the packaged routes. The supplied settings share two DuckDB workers, 3072 MiB of buffers and 8192 MiB of temporary disk space across all clients. The service has a 6 GiB memory limit. Four browser or MCP reads and 16 Quack connections are allowed by default.
+
 ## 4. Connect the suite
 
 Caddy reaches the server over WireGuard. The suite runs the Linode's end in its
@@ -90,13 +94,17 @@ involved.
 ## 5. Start the server
 
 ```sh
-sudo systemctl enable --now hawk-scope
-curl -fsS http://10.88.0.2:8750/health
+sudo systemctl enable --now hawk-scope nginx
+sudo systemctl reload nginx
+curl -fsS http://127.0.0.1:8787/health
 ```
 
-The service requires `wg-quick@hawk-scope`. It binds the WireGuard address
-only, using `hawk-log-server --data <directory> --bind 10.88.0.2 --port 8750`.
-The default laptop listener stays on loopback. Quack stays local if enabled.
+The installer configures nginx to start after `wg-quick@hawk-scope` and listen on
+`10.88.0.2:8750` for the Suite peer at `10.88.0.1`. Both server listeners use
+loopback. nginx forwards only POST `/quack` to port 9494 and other requests to
+HTTP port 8787. Caddy terminates TLS and removes cookies and identity headers
+from Quack requests. DuckDB clients use `quack:scope.<domain>:443` with a
+personal token. The Suite gateway must include the Quack route.
 
 Run `sudo hawk-scope-link` again to check the handshake. Open
 `https://scope.<domain>/` and sign in with Slack. Try **Import logs**, then
@@ -168,7 +176,9 @@ Try this once after the first backup, into a scratch folder, to know it works.
 
 ## Upgrades
 
-Merge to main here and wait for the Publish run to finish. Then, in the container:
+Wait for the Publish run on main to finish. When upgrading from a direct WireGuard listener, install nginx first and add the Quack settings above to `/etc/hawk-scope/serve.env`. The installer preserves existing settings. The first startup may take longer while the server fills missing signal summaries.
+
+In the container, run one of the following commands.
 
 ```sh
 sudo hawk-scope-update                 # the newest build of main
@@ -197,7 +207,7 @@ instead.
   handshake, the Linode's UDP 51820 is blocked, `scope.<domain>` doesn't point
   at the Linode, or the suite's two values don't match this server's; on the
   Linode, `docker logs hawk-suite-hawk-scope-link-1` shows whether its end
-  started. With a handshake, check the server is running here.
+  started. With a handshake, check both services with `systemctl status nginx hawk-scope`.
 - `hawk-scope-link` says the link didn't start with "Operation not supported":
   the Proxmox host hasn't loaded WireGuard. Run `modprobe wireguard` on the host,
   add `wireguard` to its `/etc/modules`, and run `hawk-scope-link` again.

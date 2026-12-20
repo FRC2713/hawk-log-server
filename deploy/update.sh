@@ -52,7 +52,7 @@ sh "$work/$top/deploy/install.sh" "$work/$name" "$work/SHA256SUMS"
 
 systemctl is-enabled --quiet hawk-scope.service 2>/dev/null || exit 0
 for _ in $(seq 60); do
-    if curl -fsS "http://10.88.0.2:8750/health" 2>/dev/null | grep -q "\"revision\":\"$revision"; then
+    if curl -fsS --max-time 2 http://127.0.0.1:8787/health 2>/dev/null | grep -q "\"revision\":\"$revision"; then
         echo "Hawk Scope $revision is running."
         exit 0
     fi

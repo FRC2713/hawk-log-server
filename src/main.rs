@@ -5,8 +5,8 @@ mod mcp;
 use crate::core::{
     Error, Result,
     store::{
-        Entry, MAX_METADATA, MAX_UPLOAD, Metadata, QuackOptions, Reader, Recording, Remote, Store,
-        Upload, UploadStatus,
+        DatabaseOptions, Entry, MAX_METADATA, MAX_QUACK_CONNECTIONS, MAX_UPLOAD, Metadata,
+        QuackOptions, Reader, Remote, Store, Upload,
     },
 };
 use axum::{
@@ -27,6 +27,8 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
+const DEFAULT_QUERY_SLOTS: u8 = 4;
+
 #[derive(Parser)]
 #[command(
     name = "hawk-log-server",
@@ -44,9 +46,42 @@ struct Options {
     port: u16,
     #[command(flatten)]
     auth: auth::Options,
+    /// DuckDB worker threads shared by imports and queries.
+    #[arg(
+        long, env = "HAWK_NATIVE_THREADS",
+        default_value_t = DatabaseOptions::default().threads,
+        value_parser = clap::value_parser!(u16).range(1..=1024)
+    )]
+    threads: u16,
+    /// DuckDB buffer budget in MiB, shared across connections.
+    #[arg(
+        long, env = "HAWK_NATIVE_MEMORY_MIB",
+        default_value_t = DatabaseOptions::default().memory_mib,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    memory_mib: u32,
+    /// Maximum temporary disk space for DuckDB in MiB.
+    #[arg(
+        long, env = "HAWK_NATIVE_SPILL_MIB",
+        default_value_t = DatabaseOptions::default().spill_mib,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    spill_mib: u32,
+    /// Concurrent browser and MCP reads.
+    #[arg(
+        long, env = "HAWK_NATIVE_QUERY_SLOTS", default_value_t = DEFAULT_QUERY_SLOTS,
+        value_parser = clap::value_parser!(u8).range(1..)
+    )]
+    query_slots: u8,
     /// Also accept read-only DuckDB clients on this loopback port.
     #[arg(long, env = "HAWK_QUACK_PORT")]
     quack_port: Option<u16>,
+    /// Maximum simultaneous connections when Quack is enabled.
+    #[arg(
+        long, env = "HAWK_QUACK_CONNECTIONS", default_value_t = 16,
+        value_parser = clap::value_parser!(u16).range(1..=i64::from(MAX_QUACK_CONNECTIONS))
+    )]
+    quack_connections: u16,
     /// Directory containing signed httpfs and quack extensions for DuckDB 2.0.0.
     #[arg(long, requires = "quack_port", env = "HAWK_QUACK_EXTENSIONS")]
     quack_extensions: Option<PathBuf>,
@@ -61,6 +96,16 @@ struct Options {
     restore_from: Option<PathBuf>,
 }
 
+impl Options {
+    fn database(&self) -> DatabaseOptions {
+        DatabaseOptions {
+            threads: self.threads,
+            memory_mib: self.memory_mib,
+            spill_mib: self.spill_mib,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct App {
     db: Arc<Mutex<Store>>,
@@ -71,21 +116,30 @@ struct App {
 }
 
 impl App {
+    #[cfg(test)]
     fn new(db: Store, auth: auth::Auth, cloud: Option<Remote>) -> Result<Self> {
-        const SLOTS: usize = 4;
-        let readers = (0..SLOTS)
+        Self::with_query_slots(db, auth, cloud, DEFAULT_QUERY_SLOTS)
+    }
+
+    fn with_query_slots(
+        db: Store,
+        auth: auth::Auth,
+        cloud: Option<Remote>,
+        slots: u8,
+    ) -> Result<Self> {
+        let readers = (0..slots)
             .map(|_| db.reader().map(|r| Arc::new(Mutex::new(r))))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             readers: readers.into(),
-            slots: Arc::new(Semaphore::new(SLOTS)),
+            slots: Arc::new(Semaphore::new(usize::from(slots))),
             db: Arc::new(Mutex::new(db)),
             auth,
             cloud: cloud.map(Arc::new),
         })
     }
 
-    fn router(self) -> Router {
+    fn router(self, quack_uri: &str) -> Router {
         let auth = self.auth.clone();
         let api = Router::new()
             .merge(mcp::router())
@@ -107,7 +161,9 @@ impl App {
         } else {
             "bearer"
         };
-        let page = include_str!("web/index.html").replace("{{mode}}", mode);
+        let page = include_str!("web/index.html")
+            .replace("{{mode}}", mode)
+            .replace("{{quack}}", quack_uri);
         let script = include_str!("web/logs.js").replace(
             "<!--aligned-samples-->",
             include_str!("web/aligned_samples.sql").trim(),
@@ -149,8 +205,12 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if options.auth.handle_command(&options.data)? {
         return Ok(());
     }
+    let database = options.database();
     if let Some(from) = options.restore_from {
-        println!("Restored {} logs.", Store::restore(&from, &options.data)?);
+        println!(
+            "Restored {} logs.",
+            Store::restore_with_options(&from, &options.data, database)?
+        );
         return Ok(());
     }
     if let Some(to) = options.backup_to {
@@ -159,7 +219,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         println!(
             "Backed up {} logs.",
-            Store::open(&options.data)?.backup(&to)?
+            Store::open_with_options(&options.data, database)?.backup(&to)?
         );
         return Ok(());
     }
@@ -178,25 +238,35 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if auth.has_local_browser() {
         eprintln!("Local browser access enabled. Do not proxy this listener.");
     }
+    let quack_uri = options.auth.quack_uri(options.quack_port)?;
     let (db, _quack) = if let Some(port) = options.quack_port {
+        let extensions = match options.quack_extensions {
+            Some(dir) => Some(dir),
+            None => {
+                let dir = std::env::current_exe()?.with_file_name("extensions");
+                dir.try_exists()?.then_some(dir)
+            }
+        };
         let (store, server) = Store::open_with_quack(
             &options.data,
+            database,
             QuackOptions {
                 port,
-                extensions: options.quack_extensions,
+                max_connections: options.quack_connections,
+                extensions,
                 auth: auth.clone(),
             },
         )?;
-        eprintln!("DuckDB quack:localhost:{port} (read-only)");
+        eprintln!("DuckDB quack:127.0.0.1:{port} (read-only)");
         (store, Some(server))
     } else {
-        (Store::open(&options.data)?, None)
+        (Store::open_with_options(&options.data, database)?, None)
     };
-    let app = App::new(db, auth, cloud)?;
+    let app = App::with_query_slots(db, auth, cloud, options.query_slots)?;
     println!("Hawk log server http://{}", listener.local_addr()?);
     axum::serve(
         listener,
-        app.router()
+        app.router(&quack_uri)
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown())
@@ -205,16 +275,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 async fn shutdown() {
     #[cfg(windows)]
-    if let Ok(mut stop) = tokio::signal::windows::ctrl_break() {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => (),
-            _ = stop.recv() => (),
-        }
-        return;
-    }
+    let stop = tokio::signal::windows::ctrl_break();
     #[cfg(unix)]
-    if let Ok(mut stop) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    {
+    let stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    #[cfg(any(windows, unix))]
+    if let Ok(mut stop) = stop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => (),
             _ = stop.recv() => (),
@@ -261,30 +326,15 @@ async fn query(State(app): State<App>, req: Request) -> Response {
     )
 }
 
-#[derive(Serialize)]
-struct Catalog {
-    recordings: std::collections::HashMap<String, Recording>,
-    entries: Vec<Entry>,
-    uploads: Vec<UploadStatus>,
-    cloud: Option<String>,
-}
-
 async fn catalog(State(app): State<App>, req: Request) -> Response {
+    if let Err(response) = body(req, 0).await {
+        return response;
+    }
     let cloud = app.cloud.clone();
-    app.run(req, 0, move |db, _| {
-        let entries = db.entries()?;
-        let uploads = match cloud.as_deref() {
-            Some(remote) => db.current_statuses(remote, &entries)?,
-            None => Vec::new(),
-        };
-        Ok(Catalog {
-            recordings: db.recordings()?,
-            entries,
-            uploads,
-            cloud: cloud.map(|remote| remote.url().to_owned()),
-        })
-    })
-    .await
+    reply(
+        app.read(move |reader| reader.catalog(cloud.as_deref()))
+            .await,
+    )
 }
 
 #[derive(Deserialize)]
@@ -467,3 +517,58 @@ fn reply<T: Serialize>(result: Result<T>) -> Response {
 mod fixture;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+
+    #[test]
+    fn resource_flags_set_separate_engine_and_reader_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = Options::try_parse_from([
+            "hawk-log-server",
+            "--data",
+            dir.path().to_str().unwrap(),
+            "--threads=2",
+            "--memory-mib=128",
+            "--spill-mib=64",
+            "--query-slots=3",
+            "--quack-connections=8",
+        ])
+        .unwrap();
+        assert_eq!(
+            opts.database(),
+            DatabaseOptions {
+                threads: 2,
+                memory_mib: 128,
+                spill_mib: 64,
+            }
+        );
+        assert_eq!(opts.quack_connections, 8);
+        let db = Store::open_with_options(&opts.data, opts.database()).unwrap();
+        let auth = auth::Auth::local(dir.path(), "local-test-token").unwrap();
+        let app = App::with_query_slots(db, auth, None, opts.query_slots).unwrap();
+        assert_eq!(app.readers.len(), 3);
+        assert_eq!(app.slots.available_permits(), 3);
+    }
+
+    #[test]
+    fn reject_invalid_resource_limits_before_starting() {
+        for arg in [
+            "--threads=0",
+            "--threads=1025",
+            "--memory-mib=0",
+            "--memory-mib=1GB",
+            "--spill-mib=0",
+            "--query-slots=0",
+            "--query-slots=256",
+            "--quack-connections=0",
+            "--quack-connections=1025",
+        ] {
+            assert!(
+                Options::try_parse_from(["server", "--data", ".", arg]).is_err(),
+                "{arg}"
+            );
+        }
+    }
+}

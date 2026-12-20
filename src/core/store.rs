@@ -23,12 +23,13 @@ mod knowledge;
 mod projection;
 mod quack;
 mod session;
+mod summaries;
 mod transfer;
 
 pub use alignment::AlignmentRequest;
 pub use catalog::Metadata;
 pub use projection::{MAX_QUERY_FIELDS, QuerySelection};
-pub use quack::QuackOptions;
+pub use quack::{MAX_QUACK_CONNECTIONS, QuackOptions};
 pub use transfer::{Remote, UploadStatus};
 #[cfg(test)]
 pub use {alignment::AlignmentProposal, projection::Timestamps};
@@ -102,6 +103,24 @@ pub struct Store {
     conn: Connection,
     spill: Arc<tempfile::TempDir>,
     originals: PathBuf,
+}
+
+/// DuckDB's shared budgets for the importer, HTTP readers and Quack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DatabaseOptions {
+    pub threads: u16,
+    pub memory_mib: u32,
+    pub spill_mib: u32,
+}
+
+impl Default for DatabaseOptions {
+    fn default() -> Self {
+        Self {
+            threads: 4,
+            memory_mib: 512,
+            spill_mib: 512,
+        }
+    }
 }
 
 /// SQL requests use their own connection and see a single committed snapshot.
@@ -188,11 +207,31 @@ impl Entry {
 }
 
 impl Store {
+    #[cfg(test)]
     pub fn open(root: &Path) -> Result<Self> {
-        Self::initialize(root, None)
+        Self::open_with_options(root, DatabaseOptions::default())
     }
 
-    fn initialize(root: &Path, quack: Option<QuackOptions>) -> Result<Self> {
+    pub fn open_with_options(root: &Path, options: DatabaseOptions) -> Result<Self> {
+        Self::initialize(root, options, None)
+    }
+
+    fn initialize(
+        root: &Path,
+        options: DatabaseOptions,
+        quack: Option<QuackOptions>,
+    ) -> Result<Self> {
+        let DatabaseOptions {
+            threads,
+            memory_mib,
+            spill_mib,
+        } = options;
+        if !(1..=1024).contains(&threads) || memory_mib == 0 || spill_mib == 0 {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Choose 1–1024 threads and positive memory and spill limits in MiB.",
+            ));
+        }
         check_data_directory(root)?;
         let originals = root.join("originals");
         std::fs::create_dir_all(&originals)?;
@@ -201,8 +240,8 @@ impl Store {
         let exists = path.exists();
         let mut conn = Connection::open(path)?;
         conn.execute_batch(&format!(
-            "SET threads=4; SET memory_limit='512MiB'; SET temp_directory={};
-             SET max_temp_directory_size='512MiB'; SET autoinstall_known_extensions=false;
+            "SET threads={threads}; SET memory_limit='{memory_mib}MiB'; SET temp_directory={};
+             SET max_temp_directory_size='{spill_mib}MiB'; SET autoinstall_known_extensions=false;
              SET autoload_known_extensions=false; SET allow_persistent_secrets=false;",
             path_sql(spill.path())
         ))?;
@@ -228,6 +267,7 @@ impl Store {
         transfer::initialize(&tx)?;
         index_hoot_headers(&tx, &originals)?;
         alignment::backfill(&tx)?;
+        summaries::fill_missing(&tx)?;
         event::refresh(&tx, None)?;
         tx.commit()?;
         // Leave a valid, reopenable store if an optional extension is missing.
@@ -251,48 +291,6 @@ impl Store {
 
     pub fn entries(&self) -> Result<Vec<Entry>> {
         catalog::entries(&self.conn)
-    }
-
-    pub fn recordings(&self) -> Result<HashMap<String, Recording>> {
-        Ok(self
-            .conn
-            .prepare(
-                "SELECT sha256, source_id, session_id, robot_id, event, match_number,
-                observations, start_us, end_us, offset_us, event_code, source_label,
-                reference_source_id, alignment_method, residual_us, alignment_warning,
-                decoder_revision, declarations, unsupported_frames, out_of_order_frames, recovered_tail, format
-                FROM sources",
-            )?
-            .query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    Recording {
-                        source_id: row.get(1)?,
-                        source_label: row.get(11)?,
-                        session_id: row.get(2)?,
-                        robot_id: row.get(3)?,
-                        event: row.get(4)?,
-                        event_code: row.get(10)?,
-                        match_number: row.get(5)?,
-                        observations: row.get(6)?,
-                        duration_us: row.get::<_, i64>(8)?.saturating_sub(row.get(7)?),
-                        offset_us: row.get(9)?,
-                        reference_source_id: row.get(12)?,
-                        alignment_method: row.get(13)?,
-                        residual_us: row.get(14)?,
-                        alignment_warning: row.get(15)?,
-                        decoder_revision: row.get(16)?,
-                        declarations: row.get(17)?,
-                        unsupported_frames: row.get(18)?,
-                        out_of_order_frames: row.get(19)?,
-                        recovered_tail: row.get(20)?,
-                        current_revision: if row.get::<_, String>(21)? == "hoot" {
-                            batches::HOOT_REV
-                        } else { batches::WPILOG_REV },
-                    },
-                ))
-            })?
-            .collect::<duckdb::Result<_>>()?)
     }
 
     pub fn edit(&mut self, mut entry: Entry, expected: &Metadata) -> Result<Entry> {
@@ -484,6 +482,7 @@ impl Store {
         }
         for sql in [
             "DELETE FROM telemetry.samples WHERE source_id=?",
+            "DELETE FROM telemetry.field_stats WHERE source_id=?",
             "DELETE FROM fields WHERE source_id=?",
             "DELETE FROM import_diagnostics WHERE source_id=?",
         ] {
@@ -585,6 +584,7 @@ fn finish_decode(tx: &Connection, source_id: &str, entry: &Entry, stats: &Stats)
         &entry.metadata,
     )?;
     alignment::recompute(tx, source_id)?;
+    summaries::insert(tx, source_id)?;
     tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
     Ok(())
 }
@@ -716,9 +716,13 @@ fn failed_redecode_rolls_back_removed_rows() {
     let reader = db.reader().unwrap();
     let sql = "SELECT name, value_double FROM records ORDER BY source_sequence";
     let before = reader.query(sql).unwrap();
+    let stats = "SELECT sample_count, mean_value FROM signal_summaries";
+    let before_stats = reader.query(stats).unwrap();
+    assert_eq!(before_stats.rows.len(), 1);
     assert_eq!(db.reprocess(&receipt.sha256).unwrap_err().code, "decode");
     let after = reader.query(sql).unwrap();
     assert_eq!(after.rows, before.rows);
+    assert_eq!(reader.query(stats).unwrap().rows, before_stats.rows);
     assert_eq!(after.snapshot_id, before.snapshot_id);
     assert_eq!(
         reader
@@ -727,4 +731,27 @@ fn failed_redecode_rolls_back_removed_rows() {
             .rows[0][0],
         "1"
     );
+}
+
+#[test]
+fn readers_share_the_configured_duckdb_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = DatabaseOptions {
+        threads: 2,
+        memory_mib: 128,
+        spill_mib: 64,
+    };
+    let db = Store::open_with_options(dir.path(), options).unwrap();
+    let reader = db.reader().unwrap();
+    for conn in [&db.conn, &reader.conn] {
+        let settings: (i64, String, String) = conn
+            .query_row(
+                "SELECT current_setting('threads'), current_setting('memory_limit'),
+                        current_setting('max_temp_directory_size')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(settings, (2, "128.0 MiB".into(), "64.0 MiB".into()));
+    }
 }

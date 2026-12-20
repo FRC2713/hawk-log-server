@@ -49,6 +49,38 @@ enum TokenCommand {
 }
 
 impl Options {
+    // The address goes into HTML and copyable SQL. Never derive it from Host.
+    pub fn quack_uri(&self, port: Option<u16>) -> Result<String> {
+        let Some(port) = port else {
+            return Ok(String::new());
+        };
+        let Some(url) = &self.public_url else {
+            return Ok(format!("quack:127.0.0.1:{port}"));
+        };
+        let invalid = || {
+            Error::new(
+                "invalid_arguments",
+                "Use a public HTTPS hostname and a valid port for Quack.",
+            )
+        };
+        let address = url
+            .trim()
+            .trim_end_matches('/')
+            .strip_prefix("https://")
+            .ok_or_else(invalid)?;
+        let (host, port) = address.split_once(':').unwrap_or((address, "443"));
+        let port = port.parse::<u16>().map_err(|_| invalid())?;
+        if port == 0
+            || host.is_empty()
+            || !host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
+        {
+            return Err(invalid());
+        }
+        Ok(format!("quack:{host}:{port}"))
+    }
+
     pub fn has_suite_config(&self) -> bool {
         self.public_url.is_some() && !self.local
     }
@@ -125,6 +157,34 @@ mod tests {
     const PUBLIC: &str = "https://scope.test";
     const ISSUER: &str = "https://apps.suite.test/";
     const TEAM: &str = "TTEST";
+
+    #[test]
+    fn quack_address_uses_the_configured_origin_or_local_listener() {
+        let mut options = Options::default();
+        assert_eq!(options.quack_uri(None).unwrap(), "");
+        assert_eq!(
+            options.quack_uri(Some(1234)).unwrap(),
+            "quack:127.0.0.1:1234"
+        );
+        options.public_url = Some(PUBLIC.into());
+        assert_eq!(
+            options.quack_uri(Some(9494)).unwrap(),
+            "quack:scope.test:443"
+        );
+        options.public_url = Some("https://scope.test:8443/".into());
+        assert_eq!(
+            options.quack_uri(Some(9494)).unwrap(),
+            "quack:scope.test:8443"
+        );
+        for bad in [
+            "https://scope.test:99999",
+            "https://a'b.test",
+            "https://a&b.test",
+        ] {
+            options.public_url = Some(bad.into());
+            assert!(options.quack_uri(Some(9494)).is_err());
+        }
+    }
 
     #[test]
     fn server_cli_accepts_personal_token_commands_before_the_database_exists() {

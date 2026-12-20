@@ -36,7 +36,7 @@ jobs:
       - name: Native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev rclone
+          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev rclone nginx
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
@@ -52,6 +52,8 @@ jobs:
           node-version: 22
       - run: cargo fmt --check
       - run: node --test tests/import_preview.test.mjs
+      - run: python -m pip install duckdb==2.0.0
+      - run: python -m unittest discover -s tests -p test_package_server.py -v
       - run: cargo test --release --locked -- --test-threads=2
       - run: cargo build --release --locked
       - run: python evals/run_evals.py --binary target/release/hawk-log-server
@@ -74,6 +76,8 @@ jobs:
         run: |
           tar -C "$RUNNER_TEMP" -xzf "dist/$NAME.tar.gz"
           python scripts/check_server_package.py "$RUNNER_TEMP/$NAME" --revision "$GITHUB_SHA" --check-remote
+          python scripts/check_quack.py "$RUNNER_TEMP/$NAME/hawk-log-server" --nginx /usr/sbin/nginx
+          python scripts/benchmark_season.py "$RUNNER_TEMP/$NAME/hawk-log-server" --matches 2 --ticks 1000 --clients 4 --rounds 1
           for script in "dist/$NAME"/deploy/*.sh; do sh -n "$script"; done
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main'
@@ -96,11 +100,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
+      - run: python -m pip install duckdb==2.0.0
+      - run: python -m unittest discover -s tests -p test_package_server.py -v
       - run: cargo test --release --locked -- --test-threads=2
       - run: cargo build --release --locked
       - run: cargo fetch --locked
       - run: python scripts/package_application.py --binary target/release/hawk-log-server.exe --output dist/windows
       - run: python scripts/check_server_package.py dist/windows --revision "$env:GITHUB_SHA"
+      - run: python scripts/check_quack.py dist/windows/hawk-log-server.exe
       - uses: actions/upload-artifact@v4
         with:
           name: hawk-log-server-windows

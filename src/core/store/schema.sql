@@ -126,6 +126,21 @@ UNION ALL BY NAME
 SELECT f.source_id, f.field_id, d.source_sequence, d.source_time_us, d.value_double
 FROM telemetry.hoot_doubles d JOIN telemetry.double_fields f USING(field_key);
 
+-- One row per observed declaration. Only sample facts are immutable. Joining
+-- the live catalog keeps edits and session assignments visible immediately.
+CREATE TABLE IF NOT EXISTS telemetry.field_stats (
+    source_id VARCHAR NOT NULL, field_id VARCHAR PRIMARY KEY,
+    sample_count BIGINT NOT NULL, first_us BIGINT NOT NULL, last_us BIGINT NOT NULL,
+    finite_count BIGINT NOT NULL, min_value DOUBLE, max_value DOUBLE, mean_value DOUBLE,
+    min_bigint BIGINT, max_bigint BIGINT
+);
+CREATE OR REPLACE VIEW signal_summaries AS
+SELECT s.robot_id, s.robot, s.team, s.season, s.session_id, s.session, s.event,
+       s.event_code, s.match_number, s.filename, s.source_label, f.name, f.declared_type, t.*
+FROM telemetry.field_stats t
+JOIN fields f USING (source_id, field_id)
+JOIN sources s ON t.source_id = s.source_id;
+
 CREATE OR REPLACE VIEW records AS
 SELECT s.robot, s.session, s.filename, f.name, f.declared_type,
        t.source_time_us + s.offset_us AS session_time_us, t.*,

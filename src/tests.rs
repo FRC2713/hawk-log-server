@@ -46,15 +46,31 @@ fn reprocess_preserves_metadata_and_other_sources_and_checks_the_original() {
         sum(value_double), count(value_varchar), count(value_bigint) FROM records GROUP BY source_id ORDER BY source_id").unwrap()
     };
     let before = summary();
+    let summaries = || {
+        reader.query("SELECT source_id, field_id, sample_count, first_us, last_us, finite_count,
+        min_value, max_value, mean_value, min_bigint, max_bigint FROM signal_summaries ORDER BY source_id, field_id").unwrap().rows
+    };
+    let initial = summaries();
+    let raw = reader
+        .query(
+            "SELECT source_id,field_id,count(*),min(source_time_us),max(source_time_us)
+        FROM records GROUP BY source_id,field_id ORDER BY source_id,field_id",
+        )
+        .unwrap();
+    assert_eq!(initial.len(), raw.rows.len());
+    for (stats, samples) in initial.iter().zip(raw.rows) {
+        assert_eq!(&stats[..5], samples);
+    }
     for receipt in [&wpilog, &hoot, &text, &hoot] {
         let update = db.reprocess(&receipt.sha256).unwrap();
         assert_eq!(update.observations, receipt.observations);
         assert_eq!(update.source_id, receipt.source_id);
+        assert_eq!(summaries(), initial);
         assert_eq!(summary().rows, before.rows);
     }
     assert_ne!(summary().snapshot_id, before.snapshot_id);
     assert_eq!(db.entries().unwrap(), entries);
-    let logs = json!(db.recordings().unwrap());
+    let logs = json!(db.reader().unwrap().catalog(None).unwrap().recordings);
     let d = &logs[&hoot.sha256];
     assert_eq!(d["declarations"], 11);
     assert_eq!(d["decoder_revision"], d["current_revision"]);
@@ -165,6 +181,55 @@ fn typed_samples_survive_reopen_and_duplicate_upload() {
     assert_eq!(rows[5][0], "/reused");
     assert_eq!(rows[5][4], 1.5);
     assert!(rows.iter().all(|r| r[5].is_null()));
+    let totals = db
+        .reader()
+        .unwrap()
+        .query(
+            "SELECT name, sample_count, finite_count, min_bigint, max_bigint
+         FROM signal_summaries WHERE name IN ('/value', '/array', '/reused') ORDER BY name",
+        )
+        .unwrap();
+    assert_eq!(
+        json!(totals.rows),
+        json!([
+            ["/array", "1", "0", null, null],
+            ["/reused", "1", "1", null, null],
+            ["/value", "2", "2", "42", "9007199254740993"]
+        ])
+    );
+}
+
+#[test]
+fn summaries_keep_timestamp_ties_and_exclude_nonfinite_values_from_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("numeric.wpilog");
+    fixture::metadata_fixture(
+        &path,
+        &[
+            ("x", "double", f64::NAN.to_le_bytes().to_vec()),
+            ("y", "float", f32::NEG_INFINITY.to_le_bytes().to_vec()),
+            ("z", "float", 0.25f32.to_le_bytes().to_vec()),
+        ],
+    );
+    let mut bytes = fs::read(path).unwrap();
+    for (time, value) in [(8, 1.0f64), (8, 3.0), (20, f64::INFINITY)] {
+        bytes.extend([0, 1, 8, time]);
+        bytes.extend(value.to_le_bytes());
+    }
+    let mut db = Store::open(dir.path()).unwrap();
+    db.upload(info("numeric.wpilog"), &bytes).unwrap();
+    let rows = db.reader().unwrap().query(
+        "SELECT name, sample_count, first_us, last_us, finite_count, min_value, max_value, mean_value
+         FROM signal_summaries ORDER BY name",
+    ).unwrap().rows;
+    assert_eq!(
+        json!(rows),
+        json!([
+            ["x", "4", "8", "20", "2", 1.0, 3.0, 2.0],
+            ["y", "1", "10", "10", "0", null, null, null],
+            ["z", "1", "10", "10", "1", 0.25, 0.25, 0.25]
+        ])
+    );
 }
 
 #[test]
@@ -487,13 +552,14 @@ fn aligned_example_uses_one_clock_until_a_pair_is_available() {
 async fn browser_upload_derives_the_session_and_exposes_read_only_recordings() {
     use tower::ServiceExt;
     let root = tempfile::tempdir().unwrap();
+    let cloud = "http://127.0.0.1:8788";
     let app = App::new(
         Store::open(root.path()).unwrap(),
         auth::Auth::local(root.path(), TOKEN).unwrap(),
-        None,
+        Some(Remote::new(cloud, TOKEN).unwrap()),
     )
     .unwrap();
-    let router = app.router();
+    let router = app.clone().router("");
     let post = |path: &'static str, payload: &'static [u8]| {
         let router = router.clone();
         async move {
@@ -528,9 +594,21 @@ async fn browser_upload_derives_the_session_and_exposes_read_only_recordings() {
             .0,
         StatusCode::BAD_REQUEST
     );
-    let (_, data) = post("/catalog", &[]).await;
+    // A concurrent upload reserves the writer for the entire request.
+    let _writer = app.db.lock().await;
+    assert_eq!(
+        post("/catalog", b"x").await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let (status, data) = post("/catalog", &[]).await;
+    assert_eq!(status, StatusCode::OK);
     let data = data.unwrap();
+    assert_eq!(data["cloud"], cloud);
+    assert_eq!(data["uploads"].as_array().unwrap().len(), 1);
+    assert_eq!(data["uploads"][0]["sha256"], receipt["sha256"]);
+    assert_eq!(data["uploads"][0]["status"], "pending");
     assert_eq!(data["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(data["entries"][0]["sha256"], receipt["sha256"]);
     assert!(data["entries"][0]["metadata"].get("offset_us").is_none());
     let recording = &data["recordings"][receipt["sha256"].as_str().unwrap()];
     assert_eq!(recording["observations"], 2);
@@ -576,8 +654,10 @@ fn event_keys_follow_the_log_and_session_edits() {
         )
     };
     assert_eq!(events(), json!([["TXFOR", "2026txfor"]]));
+    let catalog = reader.catalog(None).unwrap();
+    assert!(catalog.cloud.is_none() && catalog.uploads.is_empty());
     assert_eq!(
-        json!(db.recordings().unwrap()[&receipt.sha256])["event_code"],
+        json!(catalog.recordings[&receipt.sha256])["event_code"],
         "2026txfor"
     );
     let original = db.entries().unwrap().remove(0);
@@ -591,6 +671,15 @@ fn event_keys_follow_the_log_and_session_edits() {
         events(),
         json!([["FIT District Fort Worth Event", "2026txfor"]])
     );
+    let refreshed = reader.catalog(None).unwrap();
+    assert_eq!(refreshed.entries.len(), 2);
+    for entry in &refreshed.entries {
+        assert_eq!(entry.metadata, edited.metadata);
+        assert_eq!(
+            json!(refreshed.recordings[&entry.sha256])["event"],
+            "FIT District Fort Worth Event"
+        );
+    }
     let mut invalid = edited.clone();
     invalid.metadata.event_code = Some("2026 Fort Worth".into());
     assert_eq!(
@@ -645,7 +734,13 @@ fn failed_upload_rolls_back_declarations_and_samples() {
         db.upload(info("bad.wpilog"), &fs::read(path).unwrap())
             .is_err()
     );
-    for table in ["records", "sources", "fields", "telemetry.samples"] {
+    for table in [
+        "records",
+        "sources",
+        "fields",
+        "telemetry.samples",
+        "telemetry.field_stats",
+    ] {
         assert_eq!(
             db.reader()
                 .unwrap()
@@ -855,7 +950,7 @@ async fn request_limits_and_sql_policy() {
     )
     .unwrap();
     use tower::ServiceExt;
-    let router = app.clone().router();
+    let router = app.clone().router("");
     let send = |auth, body: &'static str| {
         let router = router.clone();
         async move {
@@ -954,6 +1049,13 @@ fn shared_metadata_and_offsets_survive_a_rebuild() {
     assert_eq!(before[0][2], "MAREA");
     assert_eq!(before[0][3], "42");
     assert_eq!(before[0][4], "2026marea");
+    let summary = "SELECT event_code, sample_count, min_value, max_value, mean_value
+                   FROM signal_summaries WHERE filename='a.hoot' AND name='x'";
+    let summary_rows = reader.query(summary).unwrap().rows;
+    assert_eq!(
+        json!(summary_rows),
+        json!([["2026marea", "2", 1.0, 2.0, 1.5]])
+    );
     let archive = dir.path().join("archive");
     assert_eq!(db.backup(&archive).unwrap(), 2);
     assert!(db.backup(&archive).is_err());
@@ -963,6 +1065,10 @@ fn shared_metadata_and_offsets_survive_a_rebuild() {
     assert_eq!(restored.entries().unwrap(), entries);
     assert_eq!(restored.reader().unwrap().query(ids).unwrap().rows, before);
     assert_eq!(restored.reader().unwrap().query(sql).unwrap().rows, rows);
+    assert_eq!(
+        restored.reader().unwrap().query(summary).unwrap().rows,
+        summary_rows
+    );
     fs::write(
         archive
             .join("originals")
@@ -991,7 +1097,7 @@ async fn cloud_push_verifies_originals_retries_and_protects_cloud_edits() {
         None,
     )
     .unwrap();
-    let router = cloud.clone().router();
+    let router = cloud.clone().router("");
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let local = dir.path().join("laptop");
     let (mut db, remote, initial) = tokio::task::spawn_blocking(move || {
@@ -1000,7 +1106,8 @@ async fn cloud_push_verifies_originals_retries_and_protects_cloud_edits() {
         let entry = with_notes(&mut db);
         let remote = Remote::new(&url, TOKEN).unwrap();
         let denied = Remote::new(&url, "incorrect-test-token").unwrap();
-        assert_eq!(db.statuses(&remote).unwrap()[0].status, "pending");
+        let catalog = db.reader().unwrap().catalog(Some(&remote)).unwrap();
+        assert_eq!(catalog.uploads[0].status, "pending");
         assert_eq!(db.push(&denied).unwrap()[0].status, "failed");
         let file = local
             .join("originals")
@@ -1012,7 +1119,8 @@ async fn cloud_push_verifies_originals_retries_and_protects_cloud_edits() {
         assert_eq!(sent[0].status, "uploaded", "{}", sent[0].message);
         drop(db);
         let mut db = Store::open(&local).unwrap();
-        assert_eq!(db.statuses(&remote).unwrap()[0].status, "uploaded");
+        let catalog = db.reader().unwrap().catalog(Some(&remote)).unwrap();
+        assert_eq!(catalog.uploads[0].status, "uploaded");
         // A matching manifest must not require a second file read.
         fs::remove_file(&file).unwrap();
         assert_eq!(db.push(&remote).unwrap()[0].status, "uploaded");
@@ -1040,7 +1148,8 @@ async fn cloud_push_verifies_originals_retries_and_protects_cloud_edits() {
         let mut local = initial.clone();
         local.metadata.notes = "New local note".into();
         db.edit(local, &initial.metadata).unwrap();
-        assert_eq!(db.statuses(&remote).unwrap()[0].status, "pending");
+        let catalog = db.reader().unwrap().catalog(Some(&remote)).unwrap();
+        assert_eq!(catalog.uploads[0].status, "pending");
     })
     .await
     .unwrap();

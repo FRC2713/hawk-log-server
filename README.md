@@ -46,6 +46,10 @@ Open **SQL**, choose an example or enter a read-only query, then select **Run qu
 
 For signal selection and alignment, use the MCP [build_query tool](src/mcp/recipes.md) or POST to /build-query. Both generate editable SQL for up to ten fields. A single recording is the default. To compare recordings, explicitly allow multiple sources from one aligned session. The generated SQL keeps each distinct selected timestamp and carries the last known sample forward. Before the first sample the value is null. Use the raw records to check long gaps.
 
+Use `signal_summaries` for whole-recording statistics. Each observed field has a sample count and time range. Numeric summaries exclude NaN and infinity. For a combined mean, weight each mean by its finite count and check the units. Use `records` for individual samples or a time interval.
+
+The server fills in missing summaries when it opens an existing library. New imports and **Reprocess log** update the samples and summaries together. For Hoot files, the importer groups doubles by signal within bounded windows. Reprocess an existing Hoot log to apply this layout. Use `source_sequence` to recover the original order.
+
 ## Event names and codes
 
 Both `sources` and `records` expose the event label as `event` and the lowercase season-specific identifier as `event_code`. For example, [FIRST lists Fort Worth as TXFOR](https://frc-events.firstinspires.org/2026/txfor) and [The Blue Alliance uses 2026txfor](https://www.thebluealliance.com/event/2026txfor). Find a session by either value, or use `WHERE event_code = '2026txfor'` in SQL.
@@ -97,7 +101,7 @@ The 12 tools cover robot and session discovery, catalogs, raw fields, [SQL](src/
 
 ## Direct DuckDB clients
 
-Enable [Quack](https://duckdb.org/docs/2.0/quack/reference) when analysts want to connect from DuckDB itself. The HTTP interface and MCP work offline without Quack. The server loads signed DuckDB 2.0.0 httpfs and quack extensions from the standard cache or a directory supplied by --quack-extensions. The crypto provider in httpfs is needed even on loopback. Install both while connected, using DuckDB 2.0.0 on each host. The server never downloads extensions on startup.
+Enable [Quack](https://duckdb.org/docs/2.0/quack/reference) when analysts want to connect from DuckDB itself. The HTTP interface and MCP work offline without Quack. Releases include signed DuckDB 2.0.0 httpfs and quack extensions in `extensions` beside the executable. The server never downloads them at startup. For a source build, supply `--quack-extensions <directory>` or install both into the standard cache. On each DuckDB 2.0.0 client, install both while connected.
 
 ~~~sql
 INSTALL httpfs;
@@ -108,7 +112,9 @@ INSTALL quack;
 & $server --data "$HOME/hawk-team-logs" --quack-port 9494
 ~~~
 
-For an offline deployment, copy the two matching .duckdb_extension files for the target platform and add --quack-extensions ./extensions. The corresponding environment options are HAWK_QUACK_PORT and HAWK_QUACK_EXTENSIONS. A missing extension causes startup with Quack enabled to fail. Omit both options to run HTTP only.
+Open **SQL** and select **Connect to DuckDB** to copy the server address and a Python or DuckDB CLI example. Use a personal token. On the team server, the address uses the public HTTPS hostname and port. For a local library it uses loopback. Omit `--quack-port` to disable the listener and hide this option.
+
+To build a release, run `python scripts/package_application.py --binary <executable> --output <new-directory>`. The packager checks extension hashes against pinned values. Add `--extensions <directory>` to package from local files without downloading.
 
 Use the authenticated loopback endpoint, an SSH tunnel or an HTTPS reverse proxy forwarding POST /quack to its dedicated port. Keep the service on a trusted network. The listener shares scope.duckdb with the running process. Do not start another server on that file. This Python example avoids saving a token in shell history.
 
@@ -118,12 +124,12 @@ with duckdb.connect() as db:
     db.execute("LOAD httpfs; LOAD quack")
     rows = db.execute(
         "FROM quack_query(?, ?, token=?)",
-        ["quack:localhost:9494", "SELECT filename, observations FROM sources", getpass.getpass()],
+        ["quack:127.0.0.1:9494", "SELECT filename, observations FROM sources", getpass.getpass()],
     ).fetchall()
     print(rows)
 ~~~
 
-DuckDB ATTACH also works. With a scoped client secret already configured, run `ATTACH 'quack:localhost:9494' AS hawk` and read hawk.records. Quack checks a team token on connect and verifies the session again on prepare through [DuckDB's authorization hooks](https://duckdb.org/docs/2.0/quack/security). Only approved analytical SQL, catalog discovery and transaction boundaries are allowed. Use the app to modify data. Up to 16 native connections share the database. The browser and MCP row, byte and time limits do not apply to direct Quack result streams. Limit query scope and enforce process memory limits on the host.
+DuckDB ATTACH also works. With a scoped client secret already configured, run `ATTACH 'quack:127.0.0.1:9494' AS hawk` and read hawk.records. Quack checks a team token on connect and verifies the session again on prepare through [DuckDB's authorization hooks](https://duckdb.org/docs/2.0/quack/security). Only approved analytical SQL, catalog discovery and transaction boundaries are allowed. Use the app to modify data. By default, up to 16 native connections share the database. The browser and MCP row, byte and time limits do not apply to direct Quack result streams. Limit query scope and enforce process memory limits on the host.
 
 ## Send event logs to a team server
 
@@ -226,6 +232,29 @@ All log endpoints accept POST with an Authorization bearer token or a verified s
 | /manifest | Array of entries. Returns decisions in order. |
 | /receive | Four-byte big-endian JSON length, UTF-8 entry JSON and original bytes. Returns an import receipt. |
 
-HTTP limits include 128 MiB per file, four million samples and 65,536 declarations per WPILog, 16 MiB per WPILog record, 4 MiB per manifest, 16 KiB per SQL statement, 20 seconds for query execution, 1,000 rows and 4 MiB of JSON per query. DuckDB uses four threads, a 512 MiB buffer budget and 512 MiB maximum spill. These settings do not bound process memory.
+HTTP limits include 128 MiB per file, four million samples and 65,536 declarations per WPILog, 16 MiB per WPILog record, 4 MiB per manifest, 16 KiB per SQL statement, 20 seconds for query execution, 1,000 rows and 4 MiB of JSON per query.
 
 The builder emits ordinary SQL and creates no views or macros. Browser and MCP reads use the analytical SQL validator. The Quack authorization hook also uses that validator, with additional client catalog functions and transaction controls.
+
+## Resources and concurrent reads
+
+The catalog, browser queries and MCP reads use separate connections to see committed data during imports. Writes are serialized. Quack has its own connection limit. All connections share DuckDB's workers, buffer budget and spill space. Use an OS memory limit for the complete process.
+
+| Option | Environment variable | Default |
+| --- | --- | --- |
+| `--threads` | `HAWK_NATIVE_THREADS` | 4 |
+| `--memory-mib` | `HAWK_NATIVE_MEMORY_MIB` | 512 |
+| `--spill-mib` | `HAWK_NATIVE_SPILL_MIB` | 512 |
+| `--query-slots` | `HAWK_NATIVE_QUERY_SLOTS` | 4 |
+| `--quack-port` | `HAWK_QUACK_PORT` | Disabled |
+| `--quack-connections` | `HAWK_QUACK_CONNECTIONS` | 16 |
+| `--quack-extensions` | `HAWK_QUACK_EXTENSIONS` | Bundled files, then the DuckDB cache |
+
+To exercise concurrent readers from a source checkout, install `duckdb==2.0.0` for Python. Run each command separately under an OS memory cap. Both use disposable libraries. The benchmark compares raw reads and summaries and checks that clients can see committed recordings during uploads.
+
+~~~sh
+python scripts/check_quack.py <packaged-executable>
+python scripts/benchmark_season.py <packaged-executable> --matches 1 --clients 1
+~~~
+
+Measure peak memory before increasing the client count to four, then increase the match count to test overlap. Use `--folder <log-directory>` in place of `--matches` for a copy of real recordings.

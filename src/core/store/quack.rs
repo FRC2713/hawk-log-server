@@ -12,8 +12,12 @@ use duckdb::{
 };
 use std::{collections::HashMap, sync::Mutex};
 
+/// The authorization hook keeps one credential digest per Quack session.
+pub const MAX_QUACK_CONNECTIONS: u16 = 1024;
+
 pub struct QuackOptions {
     pub port: u16,
+    pub max_connections: u16,
     pub extensions: Option<PathBuf>,
     pub auth: Auth,
 }
@@ -37,15 +41,25 @@ impl Drop for Quack {
 }
 
 impl Store {
-    pub fn open_with_quack(root: &Path, options: QuackOptions) -> Result<(Store, Quack)> {
+    pub fn open_with_quack(
+        root: &Path,
+        database: DatabaseOptions,
+        options: QuackOptions,
+    ) -> Result<(Store, Quack)> {
         if options.port == 0 {
             return Err(Error::new(
                 "invalid_arguments",
                 "Choose a nonzero Quack port.",
             ));
         }
-        let uri = format!("quack:localhost:{}", options.port);
-        let db = Store::initialize(root, Some(options))?;
+        if !(1..=MAX_QUACK_CONNECTIONS).contains(&options.max_connections) {
+            return Err(Error::new(
+                "invalid_arguments",
+                format!("Choose 1–{MAX_QUACK_CONNECTIONS} Quack connections."),
+            ));
+        }
+        let uri = format!("quack:127.0.0.1:{}", options.port);
+        let db = Store::initialize(root, database, Some(options))?;
         let control = db.reader()?;
         // Don't fall back to a matching default secret. Only the authentication
         // hook can accept a credential. Discard the result containing the token.
@@ -76,15 +90,16 @@ pub(super) fn configure(conn: &Connection, options: QuackOptions) -> Result<()> 
         sessions: Mutex::default(),
     });
     conn.register_scalar_function_with_state::<Hook>("hawk_quack_check", &Some(policy))?;
-    conn.execute_batch(
+    conn.execute_batch(&format!(
         "
         SET GLOBAL quack_authentication_function='hawk_quack_check';
         SET GLOBAL quack_authorization_function='hawk_quack_check';
-        SET GLOBAL quack_server_max_connections=16;
+        SET GLOBAL quack_server_max_connections={};
         SET GLOBAL quack_server_stream_buffer_bytes=16777216;
         SET GLOBAL quack_target_batch_bytes=4194304;
     ",
-    )?;
+        options.max_connections
+    ))?;
     Ok(())
 }
 
@@ -104,7 +119,7 @@ impl Policy {
         let Ok(mut sessions) = self.sessions.lock() else {
             return false;
         };
-        if sessions.len() >= 1024
+        if sessions.len() >= usize::from(MAX_QUACK_CONNECTIONS)
             && let Some(oldest) = sessions
                 .iter()
                 .min_by_key(|(_, (_, t))| *t)
@@ -188,8 +203,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let result = Store::open_with_quack(
             root.path(),
+            DatabaseOptions::default(),
             QuackOptions {
                 port: 9494,
+                max_connections: 16,
                 extensions: Some(root.path().join("missing")),
                 auth: Auth::local(root.path(), "local-test-token").unwrap(),
             },

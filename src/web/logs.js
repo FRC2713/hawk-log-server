@@ -82,6 +82,7 @@ async function task(work,output='notice') {
 function route() {
   if (busy && el('details').open) return;
   el('details').close();
+  el('duckdb').close();
   const hash = location.hash.slice(1);
   const loggedOut = mode==='bearer' && !token;
   let page = loggedOut ? 'connect' : ['library','sql'].includes(hash) ? hash : 'import';
@@ -525,11 +526,63 @@ el('push').onclick = () => task(async()=>{
   await reload();
 },'pushStatus');
 
+function duckdbConnection(uri) {
+  el('openDuckDB').hidden = false;
+  el('openDuckDB').onclick = () => {
+    message('copyStatus');
+    el('duckdb').showModal();
+  };
+  el('quackAddress').textContent = uri;
+  el('quackTeam').hidden = mode !== 'team';
+  el('quackCli').hidden = mode === 'team';
+
+  const address = "'" + uri.replaceAll("'", "''") + "'";
+  function showExample() {
+    const python = value('quackClient') === 'python';
+    message('copyStatus');
+    el('copyExample').textContent = python ? 'Copy Python' : 'Copy SQL';
+    el('quackHelp').textContent = python
+      ? 'Install duckdb==2.0.0 and enter your token when prompted.'
+      : 'Set HAWK_SCOPE_TOKEN to your personal token before starting the DuckDB 2.0.0 CLI.';
+    el('quackExample').textContent = python ? `from getpass import getpass
+import duckdb
+
+with duckdb.connect() as db:
+    db.execute("INSTALL httpfs; INSTALL quack")
+    db.execute("LOAD httpfs; LOAD quack")
+    rows = db.execute(
+        "FROM quack_query(?, ?, token=?)",
+        [
+            ${JSON.stringify(uri)},
+            "SELECT filename, observations FROM sources LIMIT 10",
+            getpass("Personal token: "),
+        ],
+    ).fetchall()
+    print(rows)` : `INSTALL httpfs;
+INSTALL quack;
+LOAD httpfs;
+LOAD quack;
+
+CREATE OR REPLACE SECRET hawk_session (
+    TYPE quack,
+    TOKEN getenv('HAWK_SCOPE_TOKEN'),
+    SCOPE ${address}
+);
+ATTACH ${address} AS hawk;
+SELECT filename, observations FROM hawk.sources LIMIT 10;`;
+  }
+  el('quackClient').onchange = showExample;
+  showExample();
+  el('copyAddress').onclick = async () => message('copyStatus',await copyText(el('quackAddress')));
+  el('copyExample').onclick = async () => message('copyStatus',await copyText(el('quackExample')));
+}
+if (document.body.dataset.quack) duckdbConnection(document.body.dataset.quack);
+
 const examples = {
   'Imported logs': 'SELECT robot, session, filename, source_label, event, event_code, match_number, observations\nFROM sources ORDER BY robot, session, filename',
   'Fields': 'SELECT DISTINCT name, declared_type FROM fields ORDER BY name',
   'Game periods': 'SELECT session, filename, mode, periods.start_us, stop_us\nFROM periods JOIN sources USING (source_id) ORDER BY session, filename, periods.start_us',
-  'Battery voltage': "SELECT session, filename, count(*) AS samples, min(value_double) AS low, max(value_double) AS high\nFROM records WHERE name = '/SystemStats/BatteryVoltage'\nGROUP BY source_id, session, filename ORDER BY session, filename",
+  'Battery voltage': "SELECT session, filename, sum(finite_count) AS samples, min(min_value) AS low, max(max_value) AS high\nFROM signal_summaries WHERE name = '/SystemStats/BatteryVoltage' AND declared_type = 'double'\nGROUP BY source_id, session, filename ORDER BY session, filename",
   'Raw samples': 'SELECT filename, name, source_time_us, value_double, value_bigint, value_boolean, value_varchar\nFROM records ORDER BY source_id, source_sequence LIMIT 100',
   'Aligned samples': `<!--aligned-samples-->`
 };
