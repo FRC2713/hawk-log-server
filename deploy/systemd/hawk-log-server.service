@@ -2,7 +2,9 @@
 Description=Hawk Log Server
 Documentation=file:///opt/hawk-log-server/current/deploy/README.md
 Wants=network-online.target
-After=network-online.target
+After=network-online.target wg-quick@hawk-log-server.service
+Requires=wg-quick@hawk-log-server.service
+PartOf=wg-quick@hawk-log-server.service
 
 [Service]
 User=hawk-log-server
@@ -13,7 +15,7 @@ EnvironmentFile=/etc/hawk-log-server/serve.env
 ExecStartPre=/usr/bin/test -n "${HAWK_LOG_PUBLIC_URL}"
 ExecStartPre=/usr/bin/test "${HAWK_LOG_QUACK_PORT}" = 9494
 ExecStartPre=/usr/bin/test -d "${HAWK_LOG_QUACK_EXTENSIONS}"
-ExecStart=/opt/hawk-log-server/current/hawk-log-server --data ${HAWK_LOG_DATA} --bind 127.0.0.1 --port 8787
+ExecStart=/opt/hawk-log-server/current/hawk-log-server --data ${HAWK_LOG_DATA} --bind 10.88.0.2 --port 8750 --quack-on-wireguard
 Restart=on-failure
 RestartSec=5
 # Allow the server to drain HTTP requests and stop Quack on SIGTERM.

@@ -23,7 +23,7 @@ Open [the local library](http://127.0.0.1:8787). A new local library works witho
 
 If you already created personal tokens or set HAWK_LOG_TOKEN, the server requests a token by default. To use the browser directly on a trusted laptop while retaining credentials for MCP and Quack, add --local to the server command. The header will say **Local library**. The option cannot be combined with team sign-in.
 
-Local mode trusts the machine. Anyone able to make local requests can potentially read or change this library, including uploading logs to a configured cloud destination. The default listener is on IPv4 loopback. A team listener on another interface requires `--bind` and all four Suite settings. The local browser API checks the peer, Host, Origin, port and a request header. It rejects forwarded requests. Never proxy a local instance. Use a separate, authenticated server for team access.
+Local mode trusts the machine. Anyone able to make local requests can potentially read or change this library, including uploading logs to a configured cloud destination. The default listener is on IPv4 loopback. Use `--bind` with a private IPv4 address and all four Suite settings to add a team HTTP listener. Loopback stays available with the same authentication. The local browser API checks the peer, Host, Origin, port and a request header. It rejects forwarded requests. Never proxy a local instance. Use a separate, authenticated server for team access.
 
 ## Import and manage logs
 
@@ -115,6 +115,8 @@ INSTALL quack;
 Open **SQL** and select **Connect to DuckDB** to copy the server address and a Python or DuckDB CLI example. The CLI reads your personal token from `HAWK_LOG_CLIENT_TOKEN`. Keep it separate from the server’s shared `HAWK_LOG_TOKEN`. On the team server, the address uses the public HTTPS hostname and port. For a local library it uses loopback. Omit `--quack-port` to disable the listener and hide this option.
 
 To build a release, run `python scripts/package_application.py --binary <executable> --output <new-directory>`. The packager checks extension hashes against pinned values. Add `--extensions <directory>` to package from local files without downloading.
+
+On a WireGuard host, `--quack-on-wireguard` adds a second Quack listener on the explicit `--bind` address. Use this only inside the encrypted tunnel. Caddy terminates public HTTPS and forwards HTTP to the two private ports. Keep both ports closed to other peers.
 
 Use the authenticated loopback endpoint, an SSH tunnel or an HTTPS reverse proxy forwarding POST /quack to its dedicated port. Keep the service on a trusted network. The listener shares logs.duckdb with the running process. Do not start another server on that file. This Python example avoids saving a token in shell history.
 

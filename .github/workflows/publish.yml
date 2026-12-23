@@ -36,7 +36,7 @@ jobs:
       - name: Native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev rclone nginx
+          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev libzstd-dev rclone
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
@@ -76,7 +76,7 @@ jobs:
         run: |
           tar -C "$RUNNER_TEMP" -xzf "dist/$NAME.tar.gz"
           python scripts/check_server_package.py "$RUNNER_TEMP/$NAME" --revision "$GITHUB_SHA" --check-remote
-          python scripts/check_quack.py "$RUNNER_TEMP/$NAME/hawk-log-server" --nginx /usr/sbin/nginx
+          python scripts/check_quack.py "$RUNNER_TEMP/$NAME/hawk-log-server"
           python scripts/benchmark_season.py "$RUNNER_TEMP/$NAME/hawk-log-server" --matches 2 --ticks 1000 --clients 4 --rounds 1
           for script in "dist/$NAME"/deploy/*.sh; do sh -n "$script"; done
       - uses: actions/upload-artifact@v4

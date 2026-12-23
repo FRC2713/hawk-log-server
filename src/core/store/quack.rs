@@ -10,13 +10,14 @@ use duckdb::{
     },
     vscalar::{ArrowFunctionSignature, VArrowScalar},
 };
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex};
 
 /// The authorization hook keeps one credential digest per Quack session.
 pub const MAX_QUACK_CONNECTIONS: u16 = 1024;
 
 pub struct QuackOptions {
     pub port: u16,
+    pub team: Option<Ipv4Addr>,
     pub max_connections: u16,
     pub extensions: Option<PathBuf>,
     pub auth: Auth,
@@ -25,17 +26,19 @@ pub struct QuackOptions {
 /// Keep a control connection until the HTTP listener has shut down.
 pub struct Quack {
     control: Reader,
-    uri: String,
+    uris: Vec<String>,
 }
 
 impl Drop for Quack {
     fn drop(&mut self) {
-        if let Err(e) = self
-            .control
-            .conn
-            .execute_batch(&format!("CALL quack_stop('{}')", self.uri))
-        {
-            eprintln!("Could not stop Quack cleanly. {e}");
+        for uri in &self.uris {
+            if let Err(e) = self
+                .control
+                .conn
+                .execute_batch(&format!("CALL quack_stop('{uri}')"))
+            {
+                eprintln!("Could not stop Quack cleanly. {e}");
+            }
         }
     }
 }
@@ -58,16 +61,25 @@ impl Store {
                 format!("Choose 1–{MAX_QUACK_CONNECTIONS} Quack connections."),
             ));
         }
-        let uri = format!("quack:127.0.0.1:{}", options.port);
+        let (port, team) = (options.port, options.team);
         let db = Store::initialize(root, database, Some(options))?;
-        let control = db.reader()?;
-        // Don't fall back to a matching default secret. Only the authentication
-        // hook can accept a credential. Discard the result containing the token.
-        let nonce = uuid::Uuid::new_v4().simple();
-        control
-            .conn
-            .execute_batch(&format!("CALL quack_serve('{uri}', token='{nonce}')"))?;
-        Ok((db, Quack { control, uri }))
+        let mut server = Quack {
+            control: db.reader()?,
+            uris: Vec::new(),
+        };
+        // Both listeners use the same authentication hooks. Keep the localhost
+        // restriction unless an explicit team address passed the Suite checks.
+        // Caddy terminates TLS. Remote HTTP travels inside WireGuard.
+        for ip in std::iter::once(Ipv4Addr::LOCALHOST).chain(team) {
+            let uri = format!("quack:{ip}:{port}");
+            let nonce = uuid::Uuid::new_v4().simple();
+            let allow_other = ip != Ipv4Addr::LOCALHOST;
+            server.control.conn.execute_batch(&format!(
+                "CALL quack_serve('{uri}', token='{nonce}', allow_other_hostname={allow_other}, disable_ssl=true)"
+            ))?;
+            server.uris.push(uri);
+        }
+        Ok((db, server))
     }
 }
 
@@ -206,6 +218,7 @@ mod tests {
             DatabaseOptions::default(),
             QuackOptions {
                 port: 9494,
+                team: None,
                 max_connections: 16,
                 extensions: Some(root.path().join("missing")),
                 auth: Auth::local(root.path(), "local-test-token").unwrap(),

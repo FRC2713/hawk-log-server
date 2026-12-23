@@ -40,7 +40,7 @@ struct Options {
     /// Directory for logs, metadata and credentials.
     #[arg(long)]
     data: PathBuf,
-    /// Listen on a team interface only with Suite sign-in configured.
+    /// Also serve HTTP on this private IPv4 address with Suite sign-in.
     #[arg(long, default_value_t = Ipv4Addr::LOCALHOST)]
     bind: Ipv4Addr,
     #[arg(long, default_value_t = 8787)]
@@ -74,9 +74,12 @@ struct Options {
         value_parser = clap::value_parser!(u8).range(1..)
     )]
     query_slots: u8,
-    /// Also accept read-only DuckDB clients on this loopback port.
+    /// Accept read-only DuckDB clients on this port.
     #[arg(long, env = "HAWK_LOG_QUACK_PORT")]
     quack_port: Option<u16>,
+    /// Also expose Quack over cleartext HTTP on --bind inside the WireGuard tunnel.
+    #[arg(long, requires_all = ["bind", "quack_port", "public_url"])]
+    quack_on_wireguard: bool,
     /// Maximum simultaneous connections when Quack is enabled.
     #[arg(
         long, env = "HAWK_LOG_QUACK_CONNECTIONS", default_value_t = 16,
@@ -98,6 +101,25 @@ struct Options {
 }
 
 impl Options {
+    fn team_address(&self) -> Result<Option<Ipv4Addr>> {
+        if self.bind == Ipv4Addr::LOCALHOST {
+            return Ok(None);
+        }
+        if !self.auth.has_suite_config() {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Configure Suite sign-in before listening outside loopback.",
+            ));
+        }
+        if !self.bind.is_private() && !self.bind.is_loopback() {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Choose a private IPv4 address for the team listener.",
+            ));
+        }
+        Ok(Some(self.bind))
+    }
+
     fn database(&self) -> DatabaseOptions {
         DatabaseOptions {
             threads: self.threads,
@@ -234,10 +256,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             )
         })
         .transpose()?;
-    if !options.bind.is_loopback() && !options.auth.has_suite_config() {
-        return Err("Configure Suite sign-in before listening outside loopback.".into());
-    }
-    let listener = tokio::net::TcpListener::bind((options.bind, options.port)).await?;
+    let team = options.team_address()?;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).await?;
+    let team_listener = if let Some(ip) = team {
+        Some(tokio::net::TcpListener::bind((ip, listener.local_addr()?.port())).await?)
+    } else {
+        None
+    };
     let auth = options
         .auth
         .open(&options.data, listener.local_addr()?.port())?;
@@ -253,16 +278,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 dir.try_exists()?.then_some(dir)
             }
         };
+        let team = team.filter(|_| options.quack_on_wireguard);
         let (store, server) = Store::open_with_quack(
             &options.data,
             database,
             QuackOptions {
                 port,
+                team,
                 max_connections: options.quack_connections,
                 extensions,
                 auth: auth.clone(),
             },
         )?;
+        if let Some(ip) = team {
+            eprintln!("DuckDB quack:{ip}:{port} (read-only)");
+        }
         eprintln!("DuckDB quack:127.0.0.1:{port} (read-only)");
         (store, Some(server))
     } else {
@@ -270,13 +300,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let app = App::with_query_slots(db, auth, cloud, options.query_slots)?;
     println!("Hawk Log Server http://{}", listener.local_addr()?);
-    axum::serve(
-        listener,
-        app.router(&quack_uri)
-            .into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown())
-    .await?;
+    let service = app
+        .router(&quack_uri)
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let serve =
+        |listener| axum::serve(listener, service.clone()).with_graceful_shutdown(shutdown());
+    if let Some(other) = team_listener {
+        eprintln!("Team HTTP listener {}", other.local_addr()?);
+        tokio::try_join!(serve(listener), serve(other))?;
+    } else {
+        serve(listener).await?;
+    }
     Ok(())
 }
 async fn shutdown() {
@@ -569,6 +603,35 @@ mod tests;
 #[cfg(test)]
 mod resource_tests {
     use super::*;
+
+    #[test]
+    fn team_listeners_require_suite_and_a_specific_private_address() {
+        let mut options = Options::try_parse_from(["hawk-log-server", "--data", "unused"]).unwrap();
+        assert_eq!(options.team_address().unwrap(), None);
+        options.bind = Ipv4Addr::new(10, 88, 0, 2);
+        assert!(options.team_address().is_err());
+        let mut options = Options::try_parse_from([
+            "hawk-log-server",
+            "--data",
+            "unused",
+            "--bind",
+            "10.88.0.2",
+            "--public-url",
+            "https://logs.example.org",
+            "--suite-issuer",
+            "https://apps.example.org/",
+            "--suite-team",
+            "T123",
+            "--suite-public-key",
+            "unused",
+        ])
+        .unwrap();
+        assert_eq!(options.team_address().unwrap(), Some(options.bind));
+        for ip in [Ipv4Addr::UNSPECIFIED, Ipv4Addr::new(203, 0, 113, 12)] {
+            options.bind = ip;
+            assert!(options.team_address().is_err());
+        }
+    }
 
     #[test]
     fn resource_flags_set_separate_engine_and_reader_limits() {

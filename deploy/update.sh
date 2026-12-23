@@ -52,7 +52,7 @@ sh "$work/$top/deploy/install.sh" "$work/$name" "$work/SHA256SUMS"
 
 systemctl is-enabled --quiet hawk-log-server.service 2>/dev/null || exit 0
 for _ in $(seq 60); do
-    if curl -fsS --max-time 2 http://127.0.0.1:8787/health 2>/dev/null | grep -q "\"revision\":\"$revision"; then
+    if curl -fsS --max-time 2 http://127.0.0.1:8750/health 2>/dev/null | grep -q "\"revision\":\"$revision"; then
         echo "Hawk Log Server $revision is running."
         exit 0
     fi

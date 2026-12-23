@@ -7,7 +7,8 @@ container dials out to, so nothing at home is opened to the internet. Nightly
 backups go to Cloudflare R2.
 
 ```
-Internet ─▶ Linode: Caddy ─▶ hawk-log-server-link 10.88.0.1 ◀─ WireGuard, dialed from home ─ 10.88.0.2 LXC: nginx :8750
+Internet -> Caddy -> hawk-log-server-link -> WireGuard -> 10.88.0.2:8750 HTTP and MCP
+                                                      -> 10.88.0.2:9494 Quack
 ```
 
 Everything here runs once, by hand, except upgrades and the nightly backup.
@@ -25,9 +26,7 @@ since systemd's sandboxing needs it.
 Inside the container:
 
 ```sh
-apt update && apt install -y curl rclone python3 ca-certificates wireguard-tools iptables openssh-server nginx
-rm -f /etc/nginx/sites-enabled/default
-systemctl reload nginx
+apt update && apt install -y curl rclone python3 ca-certificates wireguard-tools iptables openssh-server
 ```
 
 ## 2. Install
@@ -73,7 +72,7 @@ Caddy reaches the server over WireGuard. The suite runs the Linode's end in its
 `hawk-log-server-link` container and deploys it like its other services; this
 container dials out to it and keeps the link open, so your home router needs no
 port forwarding. The link carries only `10.88.0.1` (Linode) and `10.88.0.2`
-(here), and accepts only port 8750 from the Linode. Your personal tailnet isn't
+(here), and accepts only TCP ports 8750 and 9494 from the Linode. Your personal tailnet isn't
 involved.
 
 1. Point the `logs` DNS record directly at the Linode. WireGuard uses UDP,
@@ -94,17 +93,17 @@ involved.
 ## 5. Start the server
 
 ```sh
-sudo systemctl enable --now hawk-log-server nginx
-sudo systemctl reload nginx
-curl -fsS http://127.0.0.1:8787/health
+sudo systemctl enable --now hawk-log-server
+curl -fsS http://127.0.0.1:8750/health
 ```
 
-The installer configures nginx to start after `wg-quick@hawk-log-server` and listen on
-`10.88.0.2:8750` for the Suite peer at `10.88.0.1`. Both server listeners use
-loopback. nginx forwards only POST `/quack` to port 9494 and other requests to
-HTTP port 8787. Caddy terminates TLS and removes cookies and identity headers
-from Quack requests. DuckDB clients use `quack:logs.<domain>:443` with a
-personal token. The Suite gateway must include the Quack route.
+The unit starts after WireGuard. It adds HTTP on `10.88.0.2:8750` and explicitly
+enables Quack on `10.88.0.2:9494` with `--quack-on-wireguard`. Both ports also
+listen on loopback with the same authentication. Caddy terminates public TLS,
+strips cookies and identity headers on Quack requests and sends only
+`POST /quack` to port 9494. The two private connections use HTTP inside the
+encrypted tunnel. Keep these ports off the public network. DuckDB clients use
+`quack:logs.<domain>:443` with a personal token.
 
 Run `sudo hawk-log-server-link` again to check the handshake. Open
 `https://logs.<domain>/` and sign in with Slack. Try **Import logs**, then
@@ -176,7 +175,17 @@ Try this once after the first backup, into a scratch folder, to know it works.
 
 ## Upgrades
 
-Wait for the Publish run on main to finish. When upgrading from a direct WireGuard listener, install nginx first and add the Quack settings above to `/etc/hawk-log-server/serve.env`. The installer preserves existing settings. The first startup may take longer while the server fills missing signal summaries.
+Wait for the Publish run on main to finish. The installer preserves existing settings.
+Before switching to direct routing, configure Suite sign-in and the Quack settings
+above. Stop any previous proxy bound to the tunnel address and remove its log site.
+Remove any private-only systemd override that replaces the packaged start command.
+Keep the Tailscale proxy pointed at `127.0.0.1:8750` for private access.
+
+If your existing tunnel permits only 8750, stop `wg-quick@hawk-log-server`
+before editing `/etc/wireguard/hawk-log-server.conf`. Duplicate both the
+`PostUp` and `PostDown` lines for TCP 8750, changing the copies to TCP 9494.
+Keep both ACCEPT rules ahead of DROP. Preserve both keys, then enable and start
+the tunnel. The helper prints status for an existing file and leaves it intact.
 
 In the container, run one of the following commands.
 
@@ -207,7 +216,7 @@ instead.
   handshake, the Linode's UDP 51820 is blocked, `logs.<domain>` doesn't point
   at the Linode, or the suite's two values don't match this server's; on the
   Linode, `docker logs hawk-suite-hawk-log-server-link-1` shows whether its end
-  started. With a handshake, check both services with `systemctl status nginx hawk-log-server`.
+  started. With a handshake, check `systemctl status wg-quick@hawk-log-server hawk-log-server`.
 - `hawk-log-server-link` says the link didn't start with "Operation not supported":
   the Proxmox host hasn't loaded WireGuard. Run `modprobe wireguard` on the host,
   add `wireguard` to its `/etc/modules`, and run `hawk-log-server-link` again.

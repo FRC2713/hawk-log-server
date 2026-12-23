@@ -9,7 +9,7 @@
 # for each end, writes /etc/wireguard/hawk-log-server.conf, starts the link and prints
 # the two values the suite's Deploy needs. The Linode's private key is printed
 # once and not kept here. The link dials logs.<domain>, from HAWK_LOG_PUBLIC_URL,
-# and accepts only port 8750 from the Linode.
+# and accepts only TCP 8750 and 9494 from the Linode.
 set -eu
 
 serve_env=/etc/hawk-log-server/serve.env
@@ -70,8 +70,10 @@ Address = 10.88.0.2/32
 PrivateKey = $here
 # The Linode may reach the server, and nothing else here.
 PostUp = iptables -A INPUT -i %i -p tcp --dport 8750 -j ACCEPT
+PostUp = iptables -A INPUT -i %i -p tcp --dport 9494 -j ACCEPT
 PostUp = iptables -A INPUT -i %i -j DROP
 PostDown = iptables -D INPUT -i %i -p tcp --dport 8750 -j ACCEPT
+PostDown = iptables -D INPUT -i %i -p tcp --dport 9494 -j ACCEPT
 PostDown = iptables -D INPUT -i %i -j DROP
 
 [Peer]

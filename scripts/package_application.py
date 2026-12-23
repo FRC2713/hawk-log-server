@@ -47,7 +47,6 @@ DUCKDB_VERSION = "v2.0.0"
 DEPLOY_FILES = (
     "README.md", "backup.env.example", "serve.env.example",
     "backup.sh", "install.sh", "link.sh", "update.sh",
-    "nginx.conf", "nginx-wireguard.conf",
     "systemd/hawk-log-server.service", "systemd/hawk-log-server-backup.service",
     "systemd/hawk-log-server-backup.timer",
 )

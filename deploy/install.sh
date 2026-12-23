@@ -32,7 +32,6 @@ version=${version%-linux-amd64.tar.gz}
 expected=$(awk -v n="$name" '$2 == n || $2 == "*" n {print $1}' "$sums")
 [ -n "$expected" ] || die "SHA256SUMS has no line for $name"
 [ "$expected" = "$(sha256sum "$archive" | cut -d' ' -f1)" ] || die "$name doesn't match SHA256SUMS. Download it again."
-command -v nginx >/dev/null || die "Install nginx before installing the server."
 
 if ! id hawk-log-server >/dev/null 2>&1; then
     useradd --system --home-dir "$state" --shell /usr/sbin/nologin --user-group hawk-log-server
@@ -69,13 +68,10 @@ done
 grep -q '^HAWK_LOG_DATA=/' "$config/serve.env" ||
     die "Set HAWK_LOG_DATA to an absolute directory in $config/serve.env."
 grep -qx 'HAWK_LOG_QUACK_PORT=9494' "$config/serve.env" ||
-    die "Set HAWK_LOG_QUACK_PORT=9494 in $config/serve.env for the nginx route."
+    die "Set HAWK_LOG_QUACK_PORT=9494 in $config/serve.env for the Suite gateway."
 for key in HAWK_LOG_PUBLIC_URL HAWK_LOG_QUACK_EXTENSIONS; do
     grep -q "^$key=." "$config/serve.env" || die "Add $key to $config/serve.env using $release/deploy/serve.env.example."
 done
-install -D -m 644 "$release/deploy/nginx.conf" /etc/nginx/conf.d/hawk-log-server.conf
-nginx -t
-install -D -m 644 "$release/deploy/nginx-wireguard.conf" /etc/systemd/system/nginx.service.d/hawk-log-server.conf
 ln -sfn "releases/$version" "$prefix/current"
 install -m 644 "$prefix/current/deploy/systemd/"* /etc/systemd/system/
 install -m 755 "$prefix/current/deploy/update.sh" /usr/local/sbin/hawk-log-server-update
@@ -85,9 +81,6 @@ systemctl daemon-reload
 if systemctl is-enabled --quiet hawk-log-server.service 2>/dev/null; then
     systemctl restart hawk-log-server.service
     systemctl --no-pager status hawk-log-server.service
-    if systemctl is-active --quiet wg-quick@hawk-log-server.service; then
-        systemctl reload-or-restart nginx.service
-    fi
 else
-    echo "Installed $version. Follow $prefix/current/deploy/README.md to enable Hawk Log Server and nginx."
+    echo "Installed $version. Follow $prefix/current/deploy/README.md to enable Hawk Log Server."
 fi
