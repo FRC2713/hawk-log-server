@@ -2,8 +2,8 @@
 
 The team's shared library runs in a Proxmox LXC at home. Caddy on the suite's
 Linode serves it at `https://logs.<domain>` through the suite's
-`hawk-log-server-link` container, the Linode's end of a WireGuard tunnel that this
-container dials out to, so nothing at home is opened to the internet. Nightly
+`hawk-log-server-link` container. The Linode initiates a WireGuard tunnel to
+a dedicated UDP listener on the home server. Nightly
 backups go to Cloudflare R2.
 
 ```
@@ -69,15 +69,13 @@ Keep `HAWK_LOG_QUACK_PORT=9494` and `HAWK_LOG_QUACK_EXTENSIONS=/opt/hawk-log-ser
 ## 4. Connect the suite
 
 Caddy reaches the server over WireGuard. The suite runs the Linode's end in its
-`hawk-log-server-link` container and deploys it like its other services; this
-container dials out to it and keeps the link open, so your home router needs no
-port forwarding. The link carries only `10.88.0.1` (Linode) and `10.88.0.2`
+`hawk-log-server-link` container, which dials the home endpoint and sends a
+keepalive every 25 seconds. The link carries only `10.88.0.1` (Linode) and `10.88.0.2`
 (here), and accepts only TCP ports 8750 and 9494 from the Linode. Your personal tailnet isn't
 involved.
 
-1. Point the `logs` DNS record directly at the Linode. WireGuard uses UDP,
-   so disable the DNS provider's HTTP proxy. `HAWK_LOG_PUBLIC_URL` must already name it
-   (step 3).
+1. Point the public `logs` DNS record at the Linode. Use a separate dynamic
+   DNS name that resolves to the selected home WAN for WireGuard.
 2. Run:
    ```sh
    sudo hawk-log-server-link
@@ -87,7 +85,10 @@ involved.
 3. Add them in the suite's GitHub repository under Settings > Secrets and
    variables > Actions: the secret `HAWK_LOG_WG_PRIVATE_KEY` and the variable
    `HAWK_LOG_WG_PEER`. The secret is printed once and not kept here.
-4. If the Linode has a Cloud Firewall, allow UDP 51820 in.
+4. Set the suite variable `HAWK_LOG_WG_ENDPOINT` to the home WAN hostname
+   and port, for example `home.example.org:51820`. On the home router forward
+   UDP 51820 on that WAN to UDP 51820 on this server, allowing only the
+   Linode's public IPv4 address. Keep TCP 8750 and 9494 private.
 5. Run the suite's Deploy. It adds the link and the `logs.<domain>` site.
 
 ## 5. Start the server
@@ -181,6 +182,12 @@ above. Stop any previous proxy bound to the tunnel address and remove its log si
 Remove any private-only systemd override that replaces the packaged start command.
 Keep the Tailscale proxy pointed at `127.0.0.1:8750` for private access.
 
+To switch an existing outbound tunnel to listening, stop
+`wg-quick@hawk-log-server`. In `/etc/wireguard/hawk-log-server.conf` add
+`ListenPort = 51820` under `[Interface]` and remove `Endpoint` and
+`PersistentKeepalive` under `[Peer]`. Preserve both keys and firewall rules.
+Restart the unit and complete steps 4 and 5 of the connection instructions.
+
 If your existing tunnel permits only 8750, stop `wg-quick@hawk-log-server`
 before editing `/etc/wireguard/hawk-log-server.conf`. Duplicate both the
 `PostUp` and `PostDown` lines for TCP 8750, changing the copies to TCP 9494.
@@ -213,9 +220,8 @@ instead.
 - `journalctl -u hawk-log-server -n 100` shows why the server stopped.
 - `status=226/NAMESPACE`: systemd's sandboxing needs nesting on the container.
 - `logs.<domain>` answers 503: run `sudo hawk-log-server-link`. Without a recent
-  handshake, the Linode's UDP 51820 is blocked, `logs.<domain>` doesn't point
-  at the Linode, or the suite's two values don't match this server's; on the
-  Linode, `docker logs hawk-suite-hawk-log-server-link-1` shows whether its end
+  handshake, check the home DNS name in `HAWK_LOG_WG_ENDPOINT`, the UDP
+  51820 forward and its source restriction, and both keys. On the Linode, `docker logs hawk-suite-hawk-log-server-link-1` shows whether its end
   started. With a handshake, check `systemctl status wg-quick@hawk-log-server hawk-log-server`.
 - `hawk-log-server-link` says the link didn't start with "Operation not supported":
   the Proxmox host hasn't loaded WireGuard. Run `modprobe wireguard` on the host,
