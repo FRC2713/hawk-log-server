@@ -8,11 +8,10 @@
 # The Linode's end is the suite's hawk-log-server-link container. This makes a key pair
 # for each end, writes /etc/wireguard/hawk-log-server.conf, starts the link and prints
 # the two values the suite's Deploy needs. The Linode's private key is printed
-# once and not kept here. The link dials logs.<domain>, from HAWK_LOG_PUBLIC_URL,
-# and accepts only TCP 8750 and 9494 from the Linode.
+# once and not kept here. The Linode dials this listener on UDP 51820.
+# The tunnel accepts only TCP 8750 and 9494 from the Linode.
 set -eu
 
-serve_env=/etc/hawk-log-server/serve.env
 conf=/etc/wireguard/hawk-log-server.conf
 unit=wg-quick@hawk-log-server
 
@@ -34,8 +33,8 @@ status() {
     if [ -z "$handshake" ]; then
         echo "The link isn't running. Start it with: systemctl enable --now $unit"
     elif [ "$handshake" = 0 ]; then
-        echo "No handshake with the Linode yet. Check that the suite's Deploy has run with both values,"
-        echo "and that UDP 51820 reaches the Linode."
+        echo "No handshake yet. Check the suite keys, HAWK_LOG_WG_ENDPOINT and the"
+        echo "home router UDP 51820 forward from the Linode to this server."
     else
         echo "Connected: last handshake with the Linode $(($(date +%s) - handshake)) seconds ago."
     fi
@@ -46,27 +45,15 @@ if [ -e "$conf" ] && [ "$new" = false ]; then
     exit 0
 fi
 
-url=$(sed -n 's/^HAWK_LOG_PUBLIC_URL=//p' "$serve_env" 2>/dev/null | tail -n 1)
-host=${url#https://}
-host=${host%%/*}
-host=${host%%:*}
-case $url in
-    https://*.example.org*|"") host= ;;
-    https://*) ;;
-    *) host= ;;
-esac
-[ -n "$host" ] || die "Set HAWK_LOG_PUBLIC_URL in $serve_env to https://logs.<domain> first."
-getent hosts "$host" >/dev/null ||
-    die "$host doesn't resolve. Add its DNS record, pointing at the Linode, then run this again."
-
 umask 077
 here=$(wg genkey)
 linode=$(wg genkey)
 cat >"$conf.new" <<EOF
 # Written by hawk-log-server-link. The other end is the Hawk suite's hawk-log-server-link
-# container on the Linode, which forwards Caddy's requests for $host.
+# container on the Linode, which forwards Caddy's requests.
 [Interface]
 Address = 10.88.0.2/32
+ListenPort = 51820
 PrivateKey = $here
 # The Linode may reach the server, and nothing else here.
 PostUp = iptables -A INPUT -i %i -p tcp --dport 8750 -j ACCEPT
@@ -78,9 +65,7 @@ PostDown = iptables -D INPUT -i %i -j DROP
 
 [Peer]
 PublicKey = $(printf '%s\n' "$linode" | wg pubkey)
-Endpoint = $host:51820
 AllowedIPs = 10.88.0.1/32
-PersistentKeepalive = 25
 EOF
 mv "$conf.new" "$conf"
 
@@ -93,12 +78,14 @@ if ! systemctl restart "$unit"; then
 fi
 
 cat <<EOF
-The link to $host is set up. In the suite's GitHub repository, under
+This server is listening on UDP 51820. In the suite's GitHub repository, under
 Settings > Secrets and variables > Actions, add:
 
   Secret     HAWK_LOG_WG_PRIVATE_KEY   $linode
   Variable   HAWK_LOG_WG_PEER          $(printf '%s\n' "$here" | wg pubkey)
 
-The secret isn't kept here, so copy it now. Then run the suite's Deploy.
+The secret isn't kept here, so copy it now. Set HAWK_LOG_WG_ENDPOINT to
+the home WAN hostname followed by :51820. Forward UDP 51820 to this server
+only from the Linode's public IP, then run the suite's Deploy.
 Run hawk-log-server-link again to check the connection.
 EOF
