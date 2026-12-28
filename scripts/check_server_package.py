@@ -98,8 +98,11 @@ def check(package, revision, check_remote):
             assert b'data-mode="local"' in home
             assert b"<title>Hawk Log Server</title>" in home
             assert (data / "logs.duckdb").is_file()
-            assert json.loads(request("/catalog", b"", browser=True))["entries"] == []
-            request("/catalog", b"", 401)
+            assert json.loads(request("/api/catalog", b"", browser=True))["entries"] == []
+            assert b"Unknown log server endpoint" in request("/api/unknown", b"", 404, browser=True)
+            assert b"Page not found" in request("/missing-page", expected=404)
+            request("/catalog", b"", 404, browser=True)
+            request("/api/catalog", b"", 401)
             request("/manifest", b"[]", 401, browser=True)
 
         env.update(HAWK_LOG_TOKEN=token, HAWK_LOG_PUBLIC_URL="https://logs.test",
@@ -109,23 +112,28 @@ def check(package, revision, check_remote):
             assert b'data-mode="team"' in request("/")
             metadata = json.loads(request("/.well-known/oauth-protected-resource"))
             assert metadata["resource_name"] == "Hawk Log Server"
-            request("/catalog", b"", 401, browser=True)
+            request("/api/catalog", b"", 401, browser=True)
             assert json.loads(request("/health")) == {"status": "ok", "revision": revision}
             for asset in ("/", "/console.css", "/console.js", "/logs.js", "/preview.mjs"):
                 assert request(asset)
-            request("/catalog", b"", 401)
+            request("/api/catalog", b"", 401)
             request("/mcp", b"{}", 401)
             request("/manifest", b"[]", 401)
             assert json.loads(request("/manifest", b"[]", token=token)) == []
-            upload = request("/logs?robot=Smoke&season=2026&team=2713&filename=test.hoot",
+            upload = request("/api/logs?robot=Smoke&season=2026&team=2713&filename=test.hoot",
                              (FIXTURES / "synthetic-two-double.hoot").read_bytes(), token=token)
             receipt = json.loads(upload)
             assert receipt["observations"] == 2
             payload = json.dumps({"sha256": receipt["sha256"]}).encode()
-            request("/reprocess", payload, 401)
-            assert json.loads(request("/reprocess", payload, token=token)) == receipt
-            catalog = json.loads(request("/catalog", b"", token=token))
+            request("/api/reprocess", payload, 401)
+            assert json.loads(request("/api/reprocess", payload, token=token)) == receipt
+            catalog = json.loads(request("/api/catalog", b"", token=token))
             assert len(catalog["entries"]) == 1
+            preview = json.dumps({"revision": catalog["revision"], "hashes": [receipt["sha256"]],
+                                  "robot": "Practice", "apply": False}).encode()
+            request("/api/move-logs", preview, 401)
+            groups = json.loads(request("/api/move-logs", preview, token=token))
+            assert len(groups) == 1 and groups[0]["hashes"] == [receipt["sha256"]]
             info = catalog["recordings"][receipt["sha256"]]
             assert info["decoder_revision"] == info["current_revision"]
             assert info["alignment_warning"] == "Single recording"
@@ -138,9 +146,9 @@ def check(package, revision, check_remote):
             backup = downloaded
         subprocess.run([app, "--data", restored, "--restore-from", backup], env=env, check=True)
         with running(app, restored, env) as request:
-            assert json.loads(request("/catalog", b"", token=token))["entries"] == catalog["entries"]
+            assert json.loads(request("/api/catalog", b"", token=token))["entries"] == catalog["entries"]
             query = b"SELECT value_double FROM records ORDER BY source_time_us"
-            assert json.loads(request("/query", query, token=token))["rows"] == [[1.0], [2.0]]
+            assert json.loads(request("/api/query", query, token=token))["rows"] == [[1.0], [2.0]]
     print("Packaged server passed local and team access, console, API, shutdown and restore checks.")
 
 

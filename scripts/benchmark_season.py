@@ -135,11 +135,11 @@ def run(args, root):
             params = urlencode(dict(robot="Bench", team=2713, season=2026, filename=filename))
             with closing(HTTPConnection("127.0.0.1", port, timeout=300)) as conn:
                 start = perf_counter()
-                conn.request("POST", "/logs?" + params, body, {"Authorization": "Bearer " + token})
+                conn.request("POST", "/api/logs?" + params, body, {"Authorization": "Bearer " + token})
                 pending = pool.submit(receive, conn)
                 if i == 2:
                     with closing(HTTPConnection("127.0.0.1", port, timeout=30)) as browser:
-                        browser.request("POST", "/catalog", b"", {"Authorization": "Bearer " + token})
+                        browser.request("POST", "/api/catalog", b"", {"Authorization": "Bearer " + token})
                         catalog, checked = receive(browser)
                     visible = {r["source_id"] for r in catalog["recordings"].values()}
                     if not sources.keys() <= visible:

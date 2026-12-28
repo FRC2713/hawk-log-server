@@ -138,9 +138,9 @@ def main(exe, extensions, root):
             with connection(host) as conn:
                 conn.request("GET", "/")
                 assert 'data-quack="quack:logs.example.org:443"' in response(conn).decode()
-                conn.request("POST", "/catalog", b"")
+                conn.request("POST", "/api/catalog", b"")
                 response(conn, 401)
-                conn.request("POST", "/catalog", b"", headers)
+                conn.request("POST", "/api/catalog", b"", headers)
                 assert json.loads(response(conn))["entries"] == []
                 conn.request("POST", "/quack", b"", headers)
                 response(conn, 404)
@@ -179,12 +179,12 @@ def main(exe, extensions, root):
             conn.request("GET", "/")
             assert f'data-quack="{uri}"' in response(conn).decode()
         print("PASS health and advertised Quack address")
-        post("/logs?robot=Test&session=Practice&filename=a.hoot", FIXTURE.read_bytes())
+        post("/api/logs?robot=Test&session=Practice&filename=a.hoot", FIXTURE.read_bytes())
         rejected(lambda: remote(a, "SELECT 1", "incorrect-test-token"))
         print("PASS wrong credential denied")
         assert remote(a, "SELECT count(*) FROM records", alice["secret"]) == [(2,)]
-        field = post("/query", "SELECT field_id FROM fields WHERE name='x'")["rows"][0][0]
-        built = post("/build-query", json.dumps({"field_ids": [field]}))
+        field = post("/api/query", "SELECT field_id FROM fields WHERE name='x'")["rows"][0][0]
+        built = post("/api/build-query", json.dumps({"field_ids": [field]}))
         assert remote(a, built["sql"], alice["secret"]) == [(937511, 1.0), (968018, 2.0)]
         print("PASS editor SQL through Quack")
         for db, user in [(a, alice), (b, bob)]:
@@ -197,43 +197,43 @@ def main(exe, extensions, root):
         for sql in ["DELETE FROM source_files", "SELECT 1; DROP TABLE fields", "SELECT * FROM read_csv('x')"]:
             rejected(lambda: remote(a, sql, alice["secret"]))
         rejected(lambda: a.execute("INSERT INTO hawk.knowledge VALUES ('missing','unexpected')"))
-        assert post("/query", "SELECT count(*) FROM knowledge")["rows"] == [["1"]]
-        assert post("/query", "SELECT count(*) FROM sources")["rows"] == [["1"]]
+        assert post("/api/query", "SELECT count(*) FROM knowledge")["rows"] == [["1"]]
+        assert post("/api/query", "SELECT count(*) FROM sources")["rows"] == [["1"]]
         print("PASS SQL policy")
 
         # A second recording with a different logger label. Ask Hyper directly
         # for 100 Continue after it takes the writer.
         second = b"rio".ljust(64, b"\0") + FIXTURE.read_bytes()[64:]
-        before = post("/catalog", b"")
+        before = post("/api/catalog", b"")
         with connection() as upload, concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            upload.request("POST", "/logs?robot=Test&session=Practice&filename=b.hoot",
+            upload.request("POST", "/api/logs?robot=Test&session=Practice&filename=b.hoot",
                            headers={**headers, "Expect": "100-continue", "Content-Length": str(len(second))})
             with upload.sock.makefile("rb") as interim:
                 status = interim.readline(128)
                 assert status.startswith(b"HTTP/1.1 100 "), status
                 http.client.parse_headers(interim)
             readers = [pool.submit(query, db) for db in (a, b)]
-            assert post("/catalog", b"") == before
-            assert post("/query", "SELECT count(*) FROM records")["rows"] == [["2"]]
+            assert post("/api/catalog", b"") == before
+            assert post("/api/query", "SELECT count(*) FROM records")["rows"] == [["2"]]
             for result in readers:
                 assert result.result() == [("x", 1.0), ("x", 2.0)]
             upload.send(second)
             receipt = json.loads(response(upload))
             assert not receipt["duplicate"] and receipt["observations"] == 2, receipt
-        after = post("/catalog", b"")
+        after = post("/api/catalog", b"")
         assert len(after["recordings"]) == len(after["entries"]) == 2
         assert after["recordings"][receipt["sha256"]]["source_id"] == receipt["source_id"]
         print("PASS concurrent HTTP and native readers during upload")
         summary = ("SELECT sum(finite_count), min(min_value), max(max_value) "
                    "FROM signal_summaries WHERE name='x'")
         assert remote(b, summary, bob["secret"]) == [(4, 1.0, 2.0)]
-        rebuilt = post("/reprocess", json.dumps({"sha256": receipt["sha256"]}))
+        rebuilt = post("/api/reprocess", json.dumps({"sha256": receipt["sha256"]}))
         assert rebuilt["source_id"] == receipt["source_id"]
         assert remote(b, summary, bob["secret"]) == [(4, 1.0, 2.0)]
         print("PASS updated signal summaries through Quack after import and reprocessing")
         token("revoke", "--id", alice["id"])
         rejected(lambda: query(a))
-        post("/query", "SELECT 1", 401)
+        post("/api/query", "SELECT 1", 401)
         assert query(b) == [("x", 1.0), ("x", 1.0), ("x", 2.0), ("x", 2.0)]
         print("PASS live revocation on both paths, other client still active")
 

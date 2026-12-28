@@ -187,7 +187,7 @@ async fn discovery_and_queries_use_native_catalog() {
             ("Current", "double", 3f64.to_le_bytes().to_vec()),
         ],
     );
-    let upload = Request::post("/logs?robot=Test&filename=power.wpilog")
+    let upload = Request::post("/api/logs?robot=Test&filename=power.wpilog")
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
         .body(Body::from(std::fs::read(path).unwrap()))
         .unwrap();

@@ -50,7 +50,7 @@ Start with a new directory. To try one log, import the [two-sample Hoot fixture]
 
 Open **SQL**, choose an example or enter a read-only query, then select **Run query**. The editor and results stay on this page while you browse the library. **Fields** lists raw names and declared types. **Aligned samples** compares recordings when timing evidence is available.
 
-For signal selection and alignment, use the MCP [build_query tool](src/mcp/recipes.md) or POST to /build-query. Both generate editable SQL for up to ten fields. A single recording is the default. To compare recordings, explicitly allow multiple sources from one aligned session. The generated SQL keeps each distinct selected timestamp and carries the last known sample forward. Before the first sample the value is null. Use the raw records to check long gaps.
+For signal selection and alignment, use the MCP [build_query tool](src/mcp/recipes.md) or POST to `/api/build-query`. Both generate editable SQL for up to ten fields. A single recording is the default. To compare recordings, explicitly allow multiple sources from one aligned session. The generated SQL keeps each distinct selected timestamp and carries the last known sample forward. Before the first sample the value is null. Use the raw records to check long gaps.
 
 Use `signal_summaries` for whole-recording statistics. Each observed field has a sample count and time range. Numeric summaries exclude NaN and infinity. For a combined mean, weight each mean by its finite count and check the units. Use `records` for individual samples or a time interval.
 
@@ -225,18 +225,19 @@ $server = './target/release/hawk-log-server.exe'
 
 ## HTTP endpoints
 
-All log endpoints accept POST with an Authorization bearer token or a verified same-origin team session. Local browser access covers /catalog, /logs, /query, /build-query, /metadata, /reprocess and /push only. The public browser page at / contains no credentials. The /health endpoint is public.
+Browser API endpoints under `/api/` accept POST with a personal or shared bearer token, a verified same-origin team session, or direct local browser access when enabled. Explicit Authorization takes precedence over cookies. The separate `/align`, `/manifest` and `/receive` endpoints require bearer credentials. Health is public at `/health`. Unknown paths return HTTP 404.
 
 | Path | Request and response |
 |---|---|
-| /logs | Raw file body or a single gzip stream with `Content-Encoding: gzip`. Both the request body and the original must fit the 128 MiB limit. Hashes and stored files use the original bytes. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
-| /catalog | Empty body. Returns entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
-| /reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |
-| /metadata | JSON with entry containing edited details and expected containing the previous metadata object. Stale edits return 409. |
+| /api/logs | Raw file body or a single gzip stream with `Content-Encoding: gzip`. Both the request body and the original must fit the 128 MiB limit. Hashes and stored files use the original bytes. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
+| /api/catalog | Empty body. Returns the catalog revision, entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
+| /api/reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |
+| /api/metadata | JSON with entry containing edited details and expected containing the previous metadata object. Stale edits return 409. |
+| /api/move-logs | JSON with revision, hashes, robot, team, season and apply. Preview with apply set to false, then confirm with the same revision and apply set to true. A stale revision returns 409. |
 | /align | JSON with sha256 and reference_sha256 for a preview. For manual matching or correlation include a [proposal](src/core/store/alignment.rs). This never writes offsets. |
-| /build-query | JSON with field_ids (1 to 10 distinct declarations), optional timestamps (any or first, default any), carry (default true) and allow_multiple_sources (default false). Set allow_multiple_sources to true for a deliberate comparison of aligned logs in one session. Returns sql, clock, value column names and snapshot_id. |
-| /query | Single analytical SELECT or WITH as UTF-8 text. Returns columns, rows, complete and truncation details. BIGINTs are decimal strings and blobs are base64. |
-| /push | Empty body. Sends to the configured destination and returns per-file statuses. Inspect statuses even on HTTP 200. |
+| /api/build-query | JSON with field_ids (1 to 10 distinct declarations), optional timestamps (any or first, default any), carry (default true) and allow_multiple_sources (default false). Set allow_multiple_sources to true for a deliberate comparison of aligned logs in one session. Returns sql, clock, value column names and snapshot_id. |
+| /api/query | Single analytical SELECT or WITH as UTF-8 text. Returns columns, rows, complete and truncation details. BIGINTs are decimal strings and blobs are base64. |
+| /api/push | Empty body. Sends to the configured destination and returns per-file statuses. Inspect statuses even on HTTP 200. |
 | /manifest | Array of entries. Returns decisions in order. |
 | /receive | Four-byte big-endian JSON length, UTF-8 entry JSON and original bytes. Returns an import receipt. |
 

@@ -1,5 +1,5 @@
 //! Stateless MCP over HTTP. The server authenticates this route alongside
-//! /query. Every SQL tool uses the same bounded reader as the browser.
+//! /api/query. Every SQL tool uses the same bounded reader as the browser.
 use super::App;
 use crate::core::{
     Error, Result,

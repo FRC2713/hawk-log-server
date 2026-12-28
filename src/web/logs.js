@@ -165,7 +165,7 @@ function eventKey(info) {
   return info.event_code || info.event || '';
 }
 async function reload() {
-  const data = await post('/catalog');
+  const data = await post('/api/catalog');
   revision = data.revision;
   el('moveResult').hidden = true;
   entries = data.entries;
@@ -389,7 +389,7 @@ el('upload').onsubmit = event => {
       };
       item.status.scrollIntoView({block:'nearest'});
       try {
-        item.receipt = await uploadLog('/logs?'+params,item.file,progress);
+        item.receipt = await uploadLog('/api/logs?'+params,item.file,progress);
         item.status.textContent = item.receipt.duplicate ? 'Already imported' : 'Imported';
         item.error = '';
       } catch (error) {
@@ -636,7 +636,7 @@ function reviewMove(request,groups) {
 el('moveForm').onsubmit = event=>{
   event.preventDefault();
   task(async()=>{
-    const send = request=>post('/move-logs',JSON.stringify(request),'application/json');
+    const send = request=>post('/api/move-logs',JSON.stringify(request),'application/json');
     if (!moveRequest) {
       const {robot,team,season} = robots.get(value('moveRobot')) || {
         robot:value('moveName'),team:Number(value('moveTeam'))||null,season:Number(value('moveSeason'))||null
@@ -687,7 +687,7 @@ function reprocess(log, status) {
   task(async()=>{
     status.textContent = 'Reprocessing…';
     try {
-      const receipt = await post('/reprocess',JSON.stringify({sha256:log.sha256}),'application/json');
+      const receipt = await post('/api/reprocess',JSON.stringify({sha256:log.sha256}),'application/json');
       await reload();
       route();
       message('notice','Reprocessed '+log.filename+' · '+count(receipt.observations,'sample'));
@@ -760,7 +760,7 @@ el('metadata').onsubmit = event => {
       notes:el('notes').value,knowledge:el('knowledge').value};
     const entry = {...original,metadata};
     message('saved','Saving changes…');
-    const updated = await post('/metadata',JSON.stringify({entry,expected}),'application/json');
+    const updated = await post('/api/metadata',JSON.stringify({entry,expected}),'application/json');
     for (const log of selected) log.metadata = updated.metadata;
     el('details').close();
     try {
@@ -792,7 +792,7 @@ function showCloud(address,uploads) {
 }
 el('push').onclick = () => task(async()=>{
   message('pushStatus','Sending logs to the cloud…');
-  const statuses = await post('/push');
+  const statuses = await post('/api/push');
   const failed = statuses.filter(s=>s.status==='failed').length;
   const conflicts = statuses.filter(s=>s.status==='conflict').length;
   const problems = [];
@@ -883,7 +883,7 @@ el('query').onsubmit = event => {
     message('status','Running query…');
     el('results').hidden = true;
     const sql = el('code').value;
-    const data = await post('/query',sql);
+    const data = await post('/api/query',sql);
     table('results',data.columns,data.rows);
     let status = count(data.rows.length,'row')+' in '+Math.round(performance.now()-start)+' ms';
     if (sql===examples['Aligned samples']) {

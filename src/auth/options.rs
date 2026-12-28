@@ -214,15 +214,17 @@ mod tests {
     fn protected(auth: &Auth) -> Router {
         auth.protect(
             Router::new()
-                .route("/query", post(|| async {}))
-                .route("/reprocess", post(|| async {}))
-                .route("/move-logs", post(|| async {}))
-                .route("/build-query", post(|| async {}))
+                .route("/api/query", post(|| async {}))
+                .route("/api/future/action", post(|| async {}))
+                .route("/api-other/action", post(|| async {}))
+                .route("/api/reprocess", post(|| async {}))
+                .route("/api/move-logs", post(|| async {}))
+                .route("/api/build-query", post(|| async {}))
                 .route("/manifest", post(|| async {}))
                 .route("/receive", post(|| async {}))
                 .route("/align", post(|| async {}))
                 .route("/mcp", post(|| async {}))
-                .route("/logs", post(|| async {})),
+                .route("/api/logs", post(|| async {})),
         )
     }
 
@@ -259,11 +261,11 @@ mod tests {
             let router = router.clone();
             async move { router.oneshot(req).await.unwrap().status() }
         };
-        let direct = || request("/query", "127.0.0.1:8787", "http://127.0.0.1:8787");
+        let direct = || request("/api/query", "127.0.0.1:8787", "http://127.0.0.1:8787");
         assert_eq!(send(direct()).await, StatusCode::OK);
         assert_eq!(
             send(request(
-                "/reprocess",
+                "/api/reprocess",
                 "127.0.0.1:8787",
                 "http://127.0.0.1:8787"
             ))
@@ -272,7 +274,7 @@ mod tests {
         );
         assert_eq!(
             send(request(
-                "/build-query",
+                "/api/build-query",
                 "localhost:8787",
                 "http://localhost:8787"
             ))
@@ -280,16 +282,25 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(
-            send(request("/logs", "localhost:8787", "http://localhost:8787")).await,
+            send(request(
+                "/api/logs",
+                "localhost:8787",
+                "http://localhost:8787"
+            ))
+            .await,
             StatusCode::OK
         );
         for (path, host, origin) in [
             ("/mcp", "127.0.0.1:8787", "http://127.0.0.1:8787"),
-            ("/build-query", "localhost:8787", "http://other.test:8787"),
-            ("/query", "localhost:8787", "http://localhost:9999"),
-            ("/query", "localhost:9999", "http://localhost:9999"),
-            ("/query", "other.test:8787", "http://other.test:8787"),
-            ("/query", "127.0.0.1:8787", "null"),
+            (
+                "/api/build-query",
+                "localhost:8787",
+                "http://other.test:8787",
+            ),
+            ("/api/query", "localhost:8787", "http://localhost:9999"),
+            ("/api/query", "localhost:9999", "http://localhost:9999"),
+            ("/api/query", "other.test:8787", "http://other.test:8787"),
+            ("/api/query", "127.0.0.1:8787", "null"),
         ] {
             assert_eq!(
                 send(request(path, host, origin)).await,
@@ -356,22 +367,22 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(laptop.secret.as_bytes()));
         assert!(auth.accepts_hash(&digest));
         assert_eq!(
-            bearer(&router, "/query", &laptop.secret).await,
+            bearer(&router, "/api/query", &laptop.secret).await,
             StatusCode::OK
         );
         assert_eq!(
-            bearer(&router, "/query", &digest).await,
+            bearer(&router, "/api/query", &digest).await,
             StatusCode::UNAUTHORIZED
         );
         assert!(store.revoke_token(&laptop.token.id, Some("Ben")).is_err());
         store.revoke_token(&laptop.token.id, Some("Ada")).unwrap();
         assert!(!auth.accepts_hash(&digest));
         assert_eq!(
-            bearer(&router, "/query", &laptop.secret).await,
+            bearer(&router, "/api/query", &laptop.secret).await,
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            bearer(&router, "/logs", &phone.secret).await,
+            bearer(&router, "/api/logs", &phone.secret).await,
             StatusCode::OK
         );
         assert!(!dir.path().join("catalog.sqlite").exists());
@@ -403,9 +414,9 @@ mod tests {
             StatusCode::OK
         );
         for path in [
-            "/logs",
-            "/query",
-            "/reprocess",
+            "/api/logs",
+            "/api/query",
+            "/api/reprocess",
             "/manifest",
             "/receive",
             "/align",
@@ -512,7 +523,7 @@ mod tests {
             .split_once("</code>")
             .unwrap()
             .0;
-        assert_eq!(bearer(&router, "/query", secret).await, StatusCode::OK);
+        assert_eq!(bearer(&router, "/api/query", secret).await, StatusCode::OK);
         let (_, current) = send(None).await;
         assert!(!current.contains(secret));
         let id = current
@@ -529,13 +540,13 @@ mod tests {
         .await;
         assert!(!denied.contains("Token revoked."));
         assert_eq!(
-            bearer(&router, "/query", &other.secret).await,
+            bearer(&router, "/api/query", &other.secret).await,
             StatusCode::OK
         );
         let (_, revoked) = send(Some(format!("form={key}&action=revoke&id={id}"))).await;
         assert!(revoked.contains("Token revoked.") && !revoked.contains("data-revoke="));
         assert_eq!(
-            bearer(&router, "/query", secret).await,
+            bearer(&router, "/api/query", secret).await,
             StatusCode::UNAUTHORIZED
         );
     }
@@ -547,18 +558,25 @@ mod tests {
         let router = protected(&auth);
         let cookie = suite_cookie();
         for (path, origin, invalid_token, expected) in [
-            ("/query", Some(PUBLIC), false, StatusCode::OK),
-            ("/reprocess", Some(PUBLIC), false, StatusCode::OK),
-            ("/move-logs", Some(PUBLIC), false, StatusCode::OK),
-            ("/move-logs", None, false, StatusCode::UNAUTHORIZED),
+            ("/api/query", Some(PUBLIC), false, StatusCode::OK),
+            ("/api/future/action", Some(PUBLIC), false, StatusCode::OK),
             (
-                "/query",
+                "/api-other/action",
+                Some(PUBLIC),
+                false,
+                StatusCode::UNAUTHORIZED,
+            ),
+            ("/api/reprocess", Some(PUBLIC), false, StatusCode::OK),
+            ("/api/move-logs", Some(PUBLIC), false, StatusCode::OK),
+            ("/api/move-logs", None, false, StatusCode::UNAUTHORIZED),
+            (
+                "/api/query",
                 Some("https://other.test"),
                 false,
                 StatusCode::UNAUTHORIZED,
             ),
-            ("/query", None, false, StatusCode::UNAUTHORIZED),
-            ("/query", Some(PUBLIC), true, StatusCode::UNAUTHORIZED),
+            ("/api/query", None, false, StatusCode::UNAUTHORIZED),
+            ("/api/query", Some(PUBLIC), true, StatusCode::UNAUTHORIZED),
             ("/manifest", Some(PUBLIC), false, StatusCode::UNAUTHORIZED),
             ("/receive", Some(PUBLIC), false, StatusCode::UNAUTHORIZED),
             ("/align", Some(PUBLIC), false, StatusCode::UNAUTHORIZED),

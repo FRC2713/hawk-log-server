@@ -592,8 +592,8 @@ async fn gzip_upload_preserves_original_and_deduplicates_raw_retry() {
     .unwrap()
     .router("");
     let post = |encoding: Option<&str>, bytes: Vec<u8>| {
-        let mut req =
-            Request::post("/logs?robot=Test&filename=test.wpilog").header("authorization", AUTH);
+        let mut req = Request::post("/api/logs?robot=Test&filename=test.wpilog")
+            .header("authorization", AUTH);
         if let Some(encoding) = encoding {
             req = req.header("content-encoding", encoding);
         }
@@ -657,16 +657,16 @@ async fn browser_upload_derives_the_session_and_exposes_read_only_recordings() {
             )
         }
     };
-    let (status, receipt) = post("/logs?robot=Test&filename=MAREA_Q5_rio.hoot", HOOT).await;
+    let (status, receipt) = post("/api/logs?robot=Test&filename=MAREA_Q5_rio.hoot", HOOT).await;
     assert_eq!(status, StatusCode::OK);
     let receipt = receipt.unwrap();
     assert_eq!(receipt["session"], "MAREA Q5");
-    let (_, duplicate) = post("/logs?robot=Test&filename=renamed.hoot", HOOT).await;
+    let (_, duplicate) = post("/api/logs?robot=Test&filename=renamed.hoot", HOOT).await;
     let duplicate = duplicate.unwrap();
     assert_eq!(duplicate["session"], "MAREA Q5");
     assert_eq!(duplicate["duplicate"], true);
     assert_eq!(
-        post("/logs?robot=Test&filename=x.hoot&offset_us=0", HOOT)
+        post("/api/logs?robot=Test&filename=x.hoot&offset_us=0", HOOT)
             .await
             .0,
         StatusCode::BAD_REQUEST
@@ -674,10 +674,10 @@ async fn browser_upload_derives_the_session_and_exposes_read_only_recordings() {
     // A concurrent upload reserves the writer for the entire request.
     let _writer = app.db.lock().await;
     assert_eq!(
-        post("/catalog", b"x").await.0,
+        post("/api/catalog", b"x").await.0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
-    let (status, data) = post("/catalog", &[]).await;
+    let (status, data) = post("/api/catalog", &[]).await;
     assert_eq!(status, StatusCode::OK);
     let data = data.unwrap();
     assert_eq!(data["cloud"], cloud);
@@ -1033,7 +1033,7 @@ async fn request_limits_and_sql_policy() {
         async move {
             router
                 .oneshot(
-                    Request::post("/query")
+                    Request::post("/api/query")
                         .header("authorization", auth)
                         .body(axum::body::Body::from(body))
                         .unwrap(),

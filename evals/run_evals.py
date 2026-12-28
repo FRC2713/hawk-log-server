@@ -158,7 +158,7 @@ def check_answers(port, token):
 
     for (robot, session), values in SESSIONS.items():
         params = urlencode(dict(robot=robot, season=robot[-4:], session=session, filename=session+'.wpilog'))
-        post('/logs?' + params, wpilog(values))
+        post('/api/logs?' + params, wpilog(values))
 
     robot, = [row[0] for row in tool('list_robots') if row[1] == 'Hawk 2026']
     sources = {row[1]: row[4] for row in tool('discover', robot=robot)}

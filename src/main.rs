@@ -166,17 +166,19 @@ impl App {
         let auth = self.auth.clone();
         let api = Router::new()
             .merge(mcp::router())
+            // The gateway forwards this namespace unchanged. Only these POSTs
+            // can use browser sessions. Keep token-only protocols outside it.
+            .route("/api/logs", post(upload))
+            .route("/api/query", post(query))
+            .route("/api/build-query", post(build_query))
+            .route("/api/catalog", post(catalog))
+            .route("/api/metadata", post(edit))
+            .route("/api/move-logs", post(move_logs))
+            .route("/api/reprocess", post(reprocess))
+            .route("/api/push", post(push))
             .route("/align", post(align))
-            .route("/logs", post(upload))
-            .route("/query", post(query))
-            .route("/build-query", post(build_query))
-            .route("/catalog", post(catalog))
-            .route("/metadata", post(edit))
-            .route("/move-logs", post(move_logs))
-            .route("/reprocess", post(reprocess))
             .route("/manifest", post(manifest))
             .route("/receive", post(receive))
-            .route("/push", post(push))
             .with_state(self);
         let mode = if auth.has_local_browser() {
             "local"
@@ -209,6 +211,14 @@ impl App {
                     ], Html(page))
                 }
             }))
+            .fallback(|req: Request| async move {
+                let message = if req.uri().path().starts_with("/api/") {
+                    "Unknown log server endpoint. Refresh the page and try again."
+                } else {
+                    "Page not found. Open the log server home page."
+                };
+                (StatusCode::NOT_FOUND, [("cache-control", "no-store")], message)
+            })
     }
 }
 

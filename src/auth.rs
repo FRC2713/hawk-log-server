@@ -152,22 +152,6 @@ fn unauthorized(state: &AuthState, message: &str) -> Response {
     response
 }
 
-// Only these browser requests accept a browser session. Transfers into the
-// server, explicit alignment and MCP always require bearer credentials.
-fn browser_api(path: &str) -> bool {
-    matches!(
-        path,
-        "/catalog"
-            | "/logs"
-            | "/metadata"
-            | "/move-logs"
-            | "/reprocess"
-            | "/query"
-            | "/build-query"
-            | "/push"
-    )
-}
-
 fn local_browser_request(request: &Request, port: u16) -> bool {
     let headers = request.headers();
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
@@ -205,7 +189,7 @@ async fn authorize(
     // Browser sessions are ambient credentials. Require a same-origin POST
     // and never downgrade a failed explicit token or an MCP request to cookies.
     if request.method() == axum::http::Method::POST
-        && browser_api(request.uri().path())
+        && request.uri().path().starts_with("/api/")
         && !request.headers().contains_key(header::AUTHORIZATION)
     {
         if state

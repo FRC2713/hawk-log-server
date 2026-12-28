@@ -118,7 +118,13 @@ Caddy requires a Suite session for the console, its assets, `/tokens` and
 and Origin. When a caller supplies Authorization, the gateway removes cookies
 on API requests. Transfers into the server (`/manifest` and `/receive`),
 `/align` and `/mcp` require tokens. Health and OAuth discovery remain available
-without a session. Unlisted routes return 404.
+without a session. The gateway forwards the full `/api/*` path and sends
+signed-in pages and assets to the log server. The app returns 404 for unknown
+paths. Add new browser operations under `/api/` in the app.
+
+For the move to `/api/`, deploy the Suite gateway first, then install the log
+server release and refresh any open tabs. Update scripts using the browser
+API to include the new prefix. The transfer, MCP and Quack paths stay the same.
 
 To replace the keys, run `sudo hawk-log-server-link --new-keys`, update both values
 in the suite and run its Deploy.
