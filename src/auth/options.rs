@@ -216,6 +216,7 @@ mod tests {
             Router::new()
                 .route("/query", post(|| async {}))
                 .route("/reprocess", post(|| async {}))
+                .route("/move-logs", post(|| async {}))
                 .route("/build-query", post(|| async {}))
                 .route("/manifest", post(|| async {}))
                 .route("/receive", post(|| async {}))
@@ -548,6 +549,8 @@ mod tests {
         for (path, origin, invalid_token, expected) in [
             ("/query", Some(PUBLIC), false, StatusCode::OK),
             ("/reprocess", Some(PUBLIC), false, StatusCode::OK),
+            ("/move-logs", Some(PUBLIC), false, StatusCode::OK),
+            ("/move-logs", None, false, StatusCode::UNAUTHORIZED),
             (
                 "/query",
                 Some("https://other.test"),

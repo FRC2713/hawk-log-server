@@ -172,6 +172,7 @@ impl App {
             .route("/build-query", post(build_query))
             .route("/catalog", post(catalog))
             .route("/metadata", post(edit))
+            .route("/move-logs", post(move_logs))
             .route("/reprocess", post(reprocess))
             .route("/manifest", post(manifest))
             .route("/receive", post(receive))
@@ -439,6 +440,11 @@ async fn reprocess(State(app): State<App>, req: Request) -> Response {
         db.reprocess(&parse::<Reprocess>(bytes)?.sha256)
     })
     .await
+}
+
+async fn move_logs(State(app): State<App>, req: Request) -> Response {
+    app.run(req, MAX_METADATA, |db, bytes| db.move_logs(parse(bytes)?))
+        .await
 }
 
 async fn edit(State(app): State<App>, req: Request) -> Response {

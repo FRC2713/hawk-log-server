@@ -10,8 +10,11 @@ use duckdb::{OptionalExt, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod moves;
+
 #[derive(Serialize)]
 pub struct Catalog {
+    pub revision: i64,
     pub recordings: HashMap<String, Recording>,
     pub entries: Vec<Entry>,
     pub uploads: Vec<UploadStatus>,
@@ -66,6 +69,7 @@ impl Reader {
             })?
             .collect::<duckdb::Result<_>>()?;
         Ok(Catalog {
+            revision: tx.query_row("SELECT revision FROM server_state", [], |r| r.get(0))?,
             recordings,
             entries,
             uploads,
@@ -97,6 +101,10 @@ fn conflict(message: &str) -> Error {
     Error::new("assignment_conflict", message)
 }
 
+fn valid_label(s: &str) -> bool {
+    !s.is_empty() && s == s.trim() && s.len() <= 256 && !s.chars().any(char::is_control)
+}
+
 impl Metadata {
     pub(super) fn ids(&self) -> (String, String) {
         let robot = derived_id(&[
@@ -109,14 +117,9 @@ impl Metadata {
         (robot, session)
     }
 
-    fn validate(&self, conn: &Connection) -> Result<()> {
-        let valid_label = |s: &str| {
-            !s.is_empty() && s == s.trim() && s.len() <= 256 && !s.chars().any(char::is_control)
-        };
-        if !valid_label(&self.robot) || !valid_label(&self.session) {
-            return Err(invalid(
-                "Enter a robot and session name of up to 256 bytes each.",
-            ));
+    fn validate_robot(&self) -> Result<()> {
+        if !valid_label(&self.robot) {
+            return Err(invalid("Enter a robot name of up to 256 bytes."));
         }
         if self.team.is_some_and(|team| team <= 0)
             || self
@@ -126,6 +129,14 @@ impl Metadata {
             return Err(invalid(
                 "Use a positive team number and a season from 1900 to 9999.",
             ));
+        }
+        Ok(())
+    }
+
+    fn validate(&self, conn: &Connection) -> Result<()> {
+        self.validate_robot()?;
+        if !valid_label(&self.session) {
+            return Err(invalid("Enter a session name of up to 256 bytes."));
         }
         if self
             .event
@@ -257,6 +268,15 @@ pub(super) fn check(conn: &Connection, meta: &Metadata) -> Result<()> {
 
 pub(super) fn insert(conn: &Connection, source: &str, meta: &Metadata) -> Result<()> {
     check(conn, meta)?;
+    let session = ensure_session(conn, meta)?;
+    conn.execute(
+        "INSERT INTO alignments (source_id,session_id) VALUES (?, ?)",
+        params![source, session],
+    )?;
+    Ok(())
+}
+
+fn ensure_session(conn: &Connection, meta: &Metadata) -> Result<String> {
     let (robot, session) = meta.ids();
     conn.execute(
         "INSERT INTO robots VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
@@ -282,11 +302,7 @@ pub(super) fn insert(conn: &Connection, source: &str, meta: &Metadata) -> Result
             params![session, meta.knowledge],
         )?;
     }
-    conn.execute(
-        "INSERT INTO alignments (source_id,session_id) VALUES (?, ?)",
-        params![source, session],
-    )?;
-    Ok(())
+    Ok(session)
 }
 
 pub(super) fn edit(conn: &Connection, source: &str, meta: &Metadata) -> Result<()> {

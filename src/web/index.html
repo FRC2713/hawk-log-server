@@ -48,8 +48,9 @@
         </div>
         <div id="pending" class="card" hidden>
           <div class="row batchSummary">
-            <output id="uploaded"></output>
+            <div><output id="uploaded"></output><small id="importRobot"></small></div>
             <div class="tools">
+              <button type="button" id="reviewImport" hidden>Review this import</button>
               <button type="button" id="more" class="flat">Start over</button>
               <button id="uploadButton" class="primary">Import logs</button>
             </div>
@@ -69,8 +70,12 @@
       <h1>Library</h1>
       <div class="tools">
         <button id="refresh" class="flat">Refresh</button>
+        <button id="selectLogs" aria-pressed="false">Select logs</button>
         <a class="button primary" href="#import" id="importLink">Import logs</a>
       </div>
+    </div>
+    <div class="row" id="subset" hidden>
+      <strong id="subsetName"></strong><button id="leaveSubset" class="flat">Back to all logs</button>
     </div>
     <form id="filters" role="search" aria-label="Filter library">
       <label>Search<input id="search" type="search" placeholder="Session, file or notes"></label>
@@ -79,6 +84,16 @@
       <label>Source<select id="bySource"></select></label>
     </form>
     <div class="row matches"><output id="matches"></output><button class="flat" id="clearFilters" hidden>Clear filters</button></div>
+    <div id="moveResult" class="row" hidden>
+      <output id="moved"></output><button class="flat" id="viewMoved">View moved logs</button>
+    </div>
+    <div id="selection" class="row" hidden>
+      <label class="check"><input type="checkbox" id="allLogs">Select all matching logs</label>
+      <div class="tools">
+        <output id="selectedCount"></output>
+        <button id="changeRobot" class="primary" disabled>Change robot</button>
+      </div>
+    </div>
     <div id="sessions" class="card"></div>
     <details id="cloud" class="card pad" hidden>
       <summary>Cloud uploads <span id="cloudSummary"></span></summary>
@@ -87,6 +102,27 @@
       <div id="cloudRows" class="scroll"></div>
     </details>
   </section>
+
+  <dialog id="moveDialog" aria-labelledby="moveTitle">
+    <form id="moveForm" class="stack">
+      <h2 id="moveTitle">Change robot</h2>
+      <div id="moveSources"></div>
+      <label>Move to<select id="moveRobot" required></select></label>
+      <fieldset id="moveNew" class="stack" hidden disabled>
+        <label>Robot name<input id="moveName" maxlength="256" required></label>
+        <div class="grid">
+          <label>Team<input id="moveTeam" type="number" min="1" max="2147483647" placeholder="Optional"></label>
+          <label>Season<input id="moveSeason" type="number" min="1900" max="9999" placeholder="Optional"></label>
+        </div>
+      </fieldset>
+      <div id="moveReview" hidden></div>
+      <output id="moveStatus"></output>
+      <div class="tools">
+        <button class="flat" type="button" data-close>Cancel</button>
+        <button class="primary" id="confirmMove">Review changes</button>
+      </div>
+    </form>
+  </dialog>
 
   <section id="detail" hidden>
     <a id="back" href="#library" class="button back">Back to library</a>

@@ -33,6 +33,12 @@ Local mode opens **Import logs**. A token-only server opens **Connect to server*
 2. Leave **Session name** blank for automatic grouping. A name on a row takes precedence over **Default session** for the batch. Remove any unwanted files, then choose **Import logs**. Each completed row shows its assigned session. Choose **View in library** to open it. You can edit and retry failed rows without sending successful files again.
 3. Open **Library** to search by session, file or notes. Combine **Robot**, **Event** and **Source** to narrow the list. **No event** finds recordings without an event. Open a session to see all its files, including recordings from other sources. Expand a filename for sample counts, timing offsets and identifiers. **Back to library** keeps your filters. **Clear filters** resets the list.
 4. Choose **Edit session** to update the date, event, event code, match number, notes or team knowledge. Clear an override to use recorded values. Edits apply to every recording in that session.
+5. To correct a robot assignment, filter **Library**, choose **Select logs**, then **Select all matching logs**. Uncheck any files to leave behind. Expand **Other logs in this session** to include files outside the filter. Changing filters or refreshing clears the selection.
+6. Choose **Change robot**, pick the robot or **New robot**, and choose **Review changes**. Expand a session to check filenames before confirming. The move applies to this library in one transaction. If the library changed, refresh and review again.
+
+**Review this import** opens only newly added files from the current import list. **View moved logs** shows the files just reassigned. Neither list survives a page reload.
+
+Moving a whole session keeps its notes, knowledge, edits and timing. Moving part of a session leaves those annotations with the remaining files, uses recorded details for the moved files and recalculates timing for both groups. When a session name is already in use, the incoming group gets a suffix such as **Practice (2)**. No original files need to be reimported.
 
 The browser checks the first 64 KiB of each WPILog and the Hoot header locally. A dated filename can supply a missing year. A Hoot file can inherit the team from WPILogs in the same folder when the year, event and match agree and only one team is identified. The server still checks timing before grouping sessions. Only the filename goes with the upload. Folder paths stay on your device.
 
@@ -151,7 +157,7 @@ In **Library**, open **Cloud uploads**, check the destination, and select **Uplo
 
 - The laptop submits batches of up to 64 SHA-256 hashes and their metadata. The server requests only missing files. It checks the digest and decodes the originals into its own database. File names are not identities.
 - A retry checks the destination again. An interrupted transfer resumes at file granularity. Receipts are tracked per destination and content hash. A changed metadata fingerprint returns the entry to pending.
-- The cloud owns previously published edits. Differences in robot, session, type or shared notes produce **Needs review**. A push never overwrites them. Compare both copies and reconcile editable details explicitly before retrying. A different robot or session assignment needs separate review. There is no move or merge action. No downloads, deletions or full two-way sync occur.
+- The cloud owns previously published edits. Differences in robot, session, type or shared notes produce **Needs review**. A push never overwrites them. For logs already published, use **Change robot** separately in each library and check session names and details before retrying. No downloads, deletions or full two-way sync occur.
 - Each upload commits independently. One writer handles imports, catalog edits and transfers. Four independent readers serve browser and MCP queries against committed snapshots. Further queries wait up to five seconds for a reader. A busy writer or exhausted reader pool returns HTTP 503 on the log API.
 
 ## Storage and SQL

@@ -147,8 +147,12 @@ pub(super) fn choose(
     {
         return Ok(session);
     }
+    Ok(available_name(base, &used))
+}
+
+pub(super) fn available_name(base: String, used: &HashSet<String>) -> String {
     if !used.contains(&base) {
-        return Ok(base);
+        return base;
     }
     // Different captures can share a name, including two practice files.
     for index in 2.. {
@@ -156,7 +160,7 @@ pub(super) fn choose(
         let end = base.floor_char_boundary(256 - suffix.len());
         let session = format!("{}{}", &base[..end], suffix);
         if !used.contains(&session) {
-            return Ok(session);
+            return session;
         }
     }
     unreachable!()

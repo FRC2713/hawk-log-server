@@ -7,6 +7,9 @@ let token = '', busy = false;
 let entries = [], recordings = {}, sessions = new Map(), robots = new Map();
 let queue = [], selected;
 let preferDetected = false;
+let revision, subset, savedFilters, moveRequest;
+let selecting = false;
+const checked = new Set();
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -101,6 +104,7 @@ function readResponse(status,text,statusText) {
     if (mode==='team') throw Error('Open Tokens to sign in again, then retry.');
     token = '';
     el('details').close();
+    el('moveDialog').close();
     route();
     throw Error('Access denied. Check your token and reconnect.');
   }
@@ -111,7 +115,7 @@ function readResponse(status,text,statusText) {
 async function task(work,output='notice') {
   if (busy) return;
   busy = true;
-  const controls = [document.querySelector('main'),document.querySelector('header'),el('metadata')];
+  const controls = [document.querySelector('main'),document.querySelector('header'),el('metadata'),el('moveForm')];
   for (const section of controls) section.inert = true;
   message(output);
   try { await work(); }
@@ -124,8 +128,9 @@ async function task(work,output='notice') {
 }
 
 function route() {
-  if (busy && el('details').open) return;
+  if (busy && (el('details').open || el('moveDialog').open)) return;
   el('details').close();
+  el('moveDialog').close();
   el('duckdb').close();
   const hash = location.hash.slice(1);
   const loggedOut = mode==='bearer' && !token;
@@ -161,6 +166,8 @@ function eventKey(info) {
 }
 async function reload() {
   const data = await post('/catalog');
+  revision = data.revision;
+  el('moveResult').hidden = true;
   entries = data.entries;
   recordings = data.recordings;
   sessions = new Map();
@@ -183,6 +190,15 @@ async function reload() {
   const choices = sort(labels);
   choices.set('new','New robot');
   options('robot',choices);
+  options('moveRobot',choices,'Choose a robot');
+  for (const item of queue) {
+    if (!item.receipt) continue;
+    const info = recordings[item.receipt.sha256];
+    if (info) {
+      item.assigned = robots.get(info.robot_id);
+      item.receipt.session = sessions.get(info.session_id)[0].metadata.session;
+    }
+  }
   robotChanged();
   filterLibrary();
   showCloud(data.cloud,data.uploads);
@@ -242,6 +258,7 @@ function batchRobot() {
 }
 function showConflicts() {
   const target = batchRobot();
+  el('importRobot').textContent = !el('uploadButton').hidden && target.robot ? 'Robot · '+target.robot : '';
   let conflicts = 0;
   for (const item of queue) {
     if (item.receipt) continue;
@@ -256,7 +273,7 @@ function showConflicts() {
     count(conflicts,'log')+(conflicts===1?' differs':' differ')+' from the chosen team or season.');
   return conflicts && !preferDetected;
 }
-el('team').oninput = el('season').oninput = () => {
+el('robotName').oninput = el('team').oninput = el('season').oninput = () => {
   preferDetected = false;
   showConflicts();
 };
@@ -286,6 +303,7 @@ function showQueue() {
   el('defaultSession').hidden = !pending;
   el('uploadButton').hidden = done;
   el('uploadButton').textContent = failed ? 'Retry failed logs' : 'Import logs';
+  el('reviewImport').hidden = !queue.some(item=>item.receipt && !item.receipt.duplicate);
   el('more').textContent = done ? 'Import more' : 'Start over';
   el('importOptions').hidden = done;
   el('chooseFolder').hidden = !('webkitdirectory' in el('folder'));
@@ -395,37 +413,49 @@ el('upload').onsubmit = event => {
   });
 };
 
-// Filters match a recording within a session. Opening it always shows the entire session.
+// The Library links to whole sessions, but selection always starts with exact file matches.
 function filterLibrary() {
+  checked.clear();
   const term = value('search').toLowerCase();
   const robot = value('byRobot'), event = value('byEvent'), source = value('bySource');
   const filtering = !!(term||robot||event||source);
   const matches = [];
+  let total = 0;
   for (const [id,logs] of sessions) {
     const m = logs[0].metadata;
     if (robot && recordings[logs[0].sha256].robot_id!==robot) continue;
     const common = !term || [m.session,robotLabel(m),m.date,m.notes,m.knowledge].join(' ').toLowerCase().includes(term);
-    if (!logs.some(log=>{
+    const matching = logs.filter(log=>{
+      if (subset && !subset.has(log.sha256)) return false;
       const info = recordings[log.sha256], key = eventKey(info);
       if (event && event!==(key?'event:'+key:'none')) return false;
       if (source && info.source_label!==source) return false;
       return common || [log.filename,info.source_label,info.event,info.event_code,info.match_number]
         .join(' ').toLowerCase().includes(term);
-    })) continue;
-    matches.push({id,m,logs});
+    });
+    if (!matching.length) continue;
+    total += matching.length;
+    matches.push({id,m,logs,matching});
   }
   matches.sort((a,b)=>order.compare(b.m.date||'',a.m.date||'')||
     order.compare(a.m.session,b.m.session)||order.compare(robotLabel(a.m),robotLabel(b.m)));
-  message('matches',filtering ? matches.length+' of '+count(sessions.size,'session') :
-    count(sessions.size,'session')+' · '+count(entries.length,'log'));
+  message('matches',count(matches.length,'session')+' · '+count(total,'log'));
   el('clearFilters').hidden = !filtering;
+  el('selectLogs').disabled = !entries.length;
+  el('selectLogs').textContent = selecting ? 'Cancel selection' : 'Select logs';
+  el('selectLogs').setAttribute('aria-pressed',String(selecting));
+  el('selection').hidden = !selecting || !total;
   const list = el('sessions');
   if (!matches.length) {
     list.replaceChildren(node('div','pad',entries.length?'No matching sessions.':'No logs yet. Import logs to start a session.'));
     return;
   }
+  if (selecting) {
+    showSelection(list,matches);
+    return;
+  }
   list.replaceChildren(row('session head','Session','Robot','Date','Logs',''));
-  for (const {id,m,logs} of matches) {
+  for (const {id,m,logs,matching} of matches) {
     const link = node('a','list session');
     link.href = '#session/'+id;
     const name = node('span');
@@ -433,10 +463,210 @@ function filterLibrary() {
     const events = new Set(logs.map(log=>eventKey(recordings[log.sha256])).filter(Boolean));
     name.append(node('small','',[...events].join(' · ')));
     link.append(name,node('span','',robotLabel(m)),node('span','',m.date||'—'),
-      node('span','',count(logs.length,'log')),icon('next'));
+      node('span','',matching.length===logs.length ? count(logs.length,'log') :
+        matching.length+' of '+count(logs.length,'log')),icon('next'));
     list.append(link);
   }
 }
+function showSelection(list,matches) {
+  const all = el('allLogs'), groups = [], files = [];
+  function updateBox(box,items) {
+    const n = items.reduce((sum,item)=>sum+Number(item.checked),0);
+    box.checked = n===items.length;
+    box.indeterminate = n>0 && n<items.length;
+    return n;
+  }
+  function sync() {
+    const extra = checked.size-updateBox(all,files);
+    message('selectedCount',count(checked.size,'log')+' selected'+(extra?' · '+extra+' outside filters':''));
+    el('changeRobot').disabled = !checked.size;
+  }
+  function toggle(items,on) {
+    for (const item of items) {
+      item.checked = on;
+      if (on) checked.add(item.value);
+      else checked.delete(item.value);
+    }
+  }
+  function checkbox(label) {
+    const box = node('input');
+    box.type = 'checkbox';
+    box.setAttribute('aria-label',label);
+    return box;
+  }
+  list.replaceChildren();
+  for (const {m,logs,matching} of matches) {
+    const group = node('div','pickGroup');
+    const heading = node('label','check');
+    const box = checkbox('Select matching logs in '+m.session+' for '+robotLabel(m));
+    const title = node('span','',m.session);
+    title.append(node('small','',robotLabel(m)));
+    heading.append(box,title,node('small','',matching.length===logs.length ? count(logs.length,'log') :
+      matching.length+' of '+logs.length+' match'));
+    group.append(heading);
+    function file(log,parent,matched) {
+      const label = node('label','check file');
+      const input = checkbox(log.filename);
+      input.value = log.sha256;
+      input.onchange = ()=>{
+        toggle([input],input.checked);
+        if (matched) updateBox(box,items);
+        sync();
+      };
+      label.append(input,node('span','',log.filename),node('small','',recordings[log.sha256].source_label));
+      parent.append(label);
+      return input;
+    }
+    const items = matching.map(log=>file(log,group,true));
+    for (const input of items) files.push(input);
+    box.onchange = ()=>{ toggle(items,box.checked); sync(); };
+    groups.push({box,items});
+    if (matching.length!==logs.length) {
+      const other = node('details'), included = new Set(matching);
+      other.append(node('summary','','Other logs in this session'));
+      for (const log of logs) if (!included.has(log)) file(log,other,false);
+      group.append(other);
+    }
+    list.append(group);
+  }
+  all.onchange = ()=>{
+    toggle(files,all.checked);
+    for (const {box,items} of groups) updateBox(box,items);
+    sync();
+  };
+  sync();
+}
+el('selectLogs').onclick = ()=>{
+  selecting = !selecting;
+  filterLibrary();
+};
+
+// Limit review to a known set of files without losing the user's Library filters.
+function viewFiles(title,hashes) {
+  const filters = [...el('filters').elements];
+  if (!subset) savedFilters = filters.map(input=>input.value);
+  subset = new Set(hashes);
+  el('filters').reset();
+  el('subset').hidden = false;
+  el('subsetName').textContent = title;
+  el('moveResult').hidden = true;
+  selecting = true;
+  filterLibrary();
+  location.hash = 'library';
+}
+el('leaveSubset').onclick = ()=>{
+  subset = null;
+  el('subset').hidden = true;
+  [...el('filters').elements].forEach((input,i)=>{ input.value = savedFilters[i]; });
+  selecting = false;
+  filterLibrary();
+};
+el('reviewImport').onclick = ()=>viewFiles('Imported logs',
+  queue.filter(item=>item.receipt && !item.receipt.duplicate).map(item=>item.receipt.sha256));
+
+function resetReview() {
+  moveRequest = null;
+  el('moveReview').hidden = true;
+  el('confirmMove').textContent = 'Review changes';
+  el('confirmMove').disabled = false;
+  message('moveStatus');
+}
+el('moveForm').oninput = resetReview;
+el('moveRobot').onchange = ()=>{
+  resetReview();
+  el('moveNew').hidden = el('moveNew').disabled = value('moveRobot')!=='new';
+};
+el('changeRobot').onclick = ()=>{
+  const counts = new Map();
+  for (const hash of checked) {
+    const id = recordings[hash].robot_id;
+    counts.set(id,(counts.get(id)||0)+1);
+  }
+  el('moveSources').replaceChildren();
+  for (const [id,n] of counts) {
+    el('moveSources').append(node('p','',count(n,'log')+' from '+robotLabel(robots.get(id))));
+  }
+  el('moveForm').reset();
+  for (const key of ['Team','Season']) {
+    const values = new Set([...counts.keys()].map(id=>robots.get(id)[key.toLowerCase()]));
+    el('move'+key).value = values.size===1 ? [...values][0]??'' : '';
+  }
+  el('moveRobot').onchange();
+  el('moveDialog').showModal();
+};
+el('moveDialog').oncancel = event=>{ if (busy) event.preventDefault(); };
+
+function reviewMove(request,groups) {
+  const review = el('moveReview');
+  review.replaceChildren();
+  review.hidden = false;
+  const n = groups.reduce((sum,g)=>sum+g.hashes.length,0);
+  if (n<checked.size) review.append(node('p','',count(checked.size-n,'log')+' already assigned to '+robotLabel(request)+'.'));
+  el('confirmMove').disabled = !n;
+  message('moveStatus');
+  if (!n) return;
+  review.append(node('strong','','Move '+count(n,'log')+' to '+robotLabel(request)));
+  const changed = groups.some(g=>{
+    const m = sessions.get(g.from)[0].metadata;
+    return m.team!==request.team || m.season!==request.season;
+  });
+  if (changed) review.append(node('p','caution','The team or season will change for some logs.'));
+  const splits = groups.filter(g=>g.split).length;
+  const renamed = groups.filter(g=>g.session!==sessions.get(g.from)[0].metadata.session).length;
+  if (splits) review.append(node('p','caution',count(splits,'session')+
+    ' will split. Notes, knowledge and edits stay with the original logs. Moved logs use recorded details. Timing will be recalculated for both groups.'));
+  if (renamed) review.append(node('p','caution',count(renamed,'session')+
+    ' will be renamed to keep sessions with the same name separate.'));
+  if (!el('cloud').hidden) review.append(node('p','','This changes only this library. Update any copies on the team server separately.'));
+  const contents = node('div','reviewGroups');
+  for (const g of groups) {
+    const logs = sessions.get(g.from), m = logs[0].metadata;
+    const details = node('details'), moving = new Set(g.hashes);
+    const name = m.session===g.session ? m.session : m.session+' → '+g.session;
+    details.append(node('summary','',name+' · '+m.robot+' · '+(g.split ?
+      'Split · '+moving.size+' of '+count(logs.length,'log') : count(logs.length,'log'))));
+    for (const log of logs) details.append(node('small','',
+      (moving.has(log.sha256)?'Move · ':'Keep · ')+log.filename));
+    contents.append(details);
+  }
+  review.append(contents);
+  el('confirmMove').textContent = 'Move '+count(n,'log');
+  moveRequest = request;
+}
+el('moveForm').onsubmit = event=>{
+  event.preventDefault();
+  task(async()=>{
+    const send = request=>post('/move-logs',JSON.stringify(request),'application/json');
+    if (!moveRequest) {
+      const {robot,team,season} = robots.get(value('moveRobot')) || {
+        robot:value('moveName'),team:Number(value('moveTeam'))||null,season:Number(value('moveSeason'))||null
+      };
+      const request = {revision,hashes:[...checked],robot,team,season,apply:false};
+      message('moveStatus','Checking sessions…');
+      reviewMove(request,await send(request));
+      return;
+    }
+    message('moveStatus','Moving logs…');
+    const groups = await send({...moveRequest,apply:true});
+    const hashes = groups.flatMap(g=>g.hashes);
+    const result = 'Moved '+count(hashes.length,'log')+' to '+robotLabel(moveRequest)+'.';
+    el('moveDialog').close();
+    selecting = false;
+    try {
+      await reload();
+      showQueue();
+    } catch {
+      filterLibrary();
+      message('notice',result+' Refresh the library to see the changes.',true);
+      return;
+    }
+    message('moved',result);
+    el('viewMoved').onclick = ()=>viewFiles('Moved logs',hashes);
+    el('moveResult').hidden = false;
+    route();
+  },'moveStatus');
+};
+
 el('filters').onsubmit = event=>event.preventDefault();
 el('filters').oninput = filterLibrary;
 el('clearFilters').onclick = () => {
