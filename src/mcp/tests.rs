@@ -27,6 +27,46 @@ fn server() -> (tempfile::TempDir, Router) {
     (dir, App::new(db, auth, None).unwrap().router(""))
 }
 
+#[tokio::test]
+async fn scouting_frames_require_registered_media_and_covered_times() {
+    let (dir, router) = server();
+    let matches = invoke(&router, "catalog", json!({"kind":"matches"})).await;
+    assert_eq!(matches["data"]["rows"], json!([]));
+    let args = json!({"match_key":"2026new_qm33","match_times_us":[100]});
+    let unavailable = invoke(&router, "get_match_frames", args.clone()).await;
+    assert_eq!(unavailable["error"]["code"], "video_not_available");
+    let bad = invoke(
+        &router,
+        "get_match_frames",
+        json!({"match_key":"../2026new_qm33","match_times_us":[100]}),
+    )
+    .await;
+    assert_eq!(bad["error"]["code"], "invalid_arguments");
+    let videos = dir.path().join("videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    std::fs::write(videos.join("2026new_qm33.mp4"), []).unwrap();
+    std::fs::write(
+        videos.join("2026new_qm33.json"),
+        r#"[{"match_start_us":0,"match_stop_us":100,"video_start_us":42}]"#,
+    )
+    .unwrap();
+    let result = invoke(&router, "get_match_frames", args).await;
+    assert_eq!(result["data"][0]["error"], "gap");
+}
+
+#[tokio::test]
+async fn video_frames_do_not_use_query_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let auth = Auth::local(dir.path(), TOKEN).unwrap();
+    let app = App::new(db, auth, None).unwrap();
+    let slots = app.slots.available_permits() as u32;
+    let _queries = app.slots.clone().try_acquire_many_owned(slots).unwrap();
+    let args = json!({"match_key":"2026new_qm33","match_times_us":[100]});
+    let result = invoke(&app.router(""), "get_match_frames", args).await;
+    assert_eq!(result["error"]["code"], "video_not_available");
+}
+
 async fn rpc(router: &Router, method: &str, params: Value) -> Value {
     let request = json!({"jsonrpc":"2.0","id":"check","method":method,"params":params});
     let response = router
@@ -91,7 +131,8 @@ async fn transport_requires_auth_and_exposes_guides() {
     assert_eq!(init["serverInfo"]["title"], "Hawk Log Server");
     let listed = rpc(&router, "tools/list", json!({})).await;
     let tools = listed["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
+    assert!(tools.iter().any(|t| t["name"] == "get_match_frames"));
     for t in tools {
         assert_eq!(
             t["annotations"]["readOnlyHint"],

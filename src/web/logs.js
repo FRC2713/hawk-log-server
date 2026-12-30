@@ -164,8 +164,42 @@ function options(id,items,placeholder) {
 function eventKey(info) {
   return info.event_code || info.event || '';
 }
+function importScouting(file) {
+  task(async () => {
+    let results;
+    if (file) {
+      message('scoutStatus','Importing '+file.name+'…');
+      results = await post('/api/logs?filename='+encodeURIComponent(file.name),file,'application/zip');
+    } else {
+      let key = value('scoutKey');
+      if (URL.canParse(key)) {
+        const url = new URL(key);
+        if (url.origin!=='https://frcscout.app') throw Error('Enter an FRC Vision Scout link or match key.');
+        key = url.searchParams.get('match') || url.pathname.match(/^\/match\/([^/]+)/)?.[1] || '';
+      }
+      message('scoutStatus','Pulling match…');
+      results = await post('/api/logs',JSON.stringify({provider:'frcscout',match_key:key}),'application/json');
+    }
+    await reload();
+    const total = status => results.filter(r=>r.status===status).length;
+    const failed = results.filter(r=>r.status==='failed');
+    const problem = failed.length ? ' Check the ZIP for missing or mismatched files in '+(failed[0].folder || 'the main folder')+'.' : '';
+    message('scoutStatus',total('imported')+' imported, '+total('unchanged')+' unchanged, '+failed.length+' failed.'+problem,!!failed.length);
+  },'scoutStatus');
+}
+el('scoutImport').onsubmit = event => {
+  event.preventDefault();
+  importScouting();
+};
+el('chooseScoutZip').onclick = () => el('scoutZip').click();
+el('scoutZip').onchange = event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (file) importScouting(file);
+};
 async function reload() {
   const data = await post('/api/catalog');
+  el('scoutCount').textContent = data.scouting.length ? data.scouting.length.toLocaleString()+(data.scouting.length===1?' match':' matches')+' in the library. Open SQL and choose Scouting results.' : '';
   revision = data.revision;
   el('moveResult').hidden = true;
   entries = data.entries;
@@ -859,6 +893,7 @@ const examples = {
   'Fields': 'SELECT DISTINCT name, declared_type FROM fields ORDER BY name',
   'Game periods': 'SELECT session, filename, mode, periods.start_us, stop_us\nFROM periods JOIN sources USING (source_id) ORDER BY session, filename, periods.start_us',
   'Battery voltage': "SELECT session, filename, sum(finite_count) AS samples, min(min_value) AS low, max(max_value) AS high\nFROM signal_summaries WHERE name = '/SystemStats/BatteryVoltage' AND declared_type = 'double'\nGROUP BY source_id, session, filename ORDER BY session, filename",
+  'Scouting results': 'SELECT match_key, team, slot, fuel_est, fuel_low, fuel_high, distance_m, confidence, withheld\nFROM scout_teams ORDER BY match_key, slot LIMIT 100',
   'Raw samples': 'SELECT filename, name, source_time_us, value_double, value_bigint, value_boolean, value_varchar\nFROM records ORDER BY source_id, source_sequence LIMIT 100',
   'Aligned samples': `<!--aligned-samples-->`
 };

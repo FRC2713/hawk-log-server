@@ -1,0 +1,295 @@
+//! Only the server operator can register a video and its measured time spans.
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::{Command, Stdio},
+    time::Instant,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameRequest {
+    match_key: String,
+    match_times_us: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Span {
+    match_start_us: i64,
+    match_stop_us: i64,
+    video_start_us: i64,
+}
+
+pub async fn handle(State(app): State<App>, req: Request) -> Response {
+    let bytes = match body(req, 2048).await {
+        Ok(bytes) => bytes,
+        Err(r) => return r,
+    };
+    match parse(&bytes) {
+        Ok(request) => reply(get(&app, request).await),
+        Err(e) => reply::<()>(Err(e)),
+    }
+}
+
+pub async fn get(app: &App, request: FrameRequest) -> Result<Vec<Value>> {
+    if !core::store::scouting::valid_key(&request.match_key)
+        || !(1..=6).contains(&request.match_times_us.len())
+    {
+        return Err(Error::new(
+            "invalid_arguments",
+            "Choose a match and one to six timestamps.",
+        ));
+    }
+    // Decoding never uses the database, so it must not hold a query slot.
+    let permit = acquire(&app.frame_slots).await?;
+    let path = app.videos.join(&request.match_key);
+    blocking(move || {
+        let _permit = permit;
+        let missing = || {
+            Error::new(
+                "video_not_available",
+                "Add a local MP4 and its timing file for this match.",
+            )
+        };
+        let file = fs::File::open(path.with_extension("json")).map_err(|_| missing())?;
+        let spans: Vec<Span> = serde_json::from_reader(file.take(64 * 1024))
+            .map_err(|_| Error::new("unaligned", "Check the video timing file."))?;
+        let mp4 = path.with_extension("mp4");
+        if !mp4.is_file() {
+            return Err(missing());
+        }
+        if spans.is_empty()
+            || spans
+                .windows(2)
+                .any(|p| p[0].match_stop_us > p[1].match_start_us)
+            || spans.iter().any(|s| {
+                s.match_start_us >= s.match_stop_us
+                    || s.video_start_us < 0
+                    || s.match_stop_us
+                        .checked_sub(s.match_start_us)
+                        .and_then(|d| s.video_start_us.checked_add(d))
+                        .is_none()
+            })
+        {
+            return Err(Error::new(
+                "unaligned",
+                "Check video timing ranges for overlaps or invalid times.",
+            ));
+        }
+        let dir = tempfile::tempdir()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut budget = 3_000_000usize;
+        let mut results = Vec::new();
+        for time in request.match_times_us {
+            let mut item = json!({"match_key":request.match_key,"requested_us":time});
+            if let Some(span) = spans
+                .iter()
+                .find(|s| (s.match_start_us..s.match_stop_us).contains(&time))
+            {
+                let target = span.video_start_us + (time - span.match_start_us);
+                match decode(&mp4, dir.path(), target, deadline)? {
+                    Some((pts, bytes))
+                        if pts >= target
+                            && pts - target <= 50_000
+                            && pts - target < span.match_stop_us - time =>
+                    {
+                        if bytes.len() > budget {
+                            return Err(Error::new("too_large", "Request fewer frames."));
+                        }
+                        budget -= bytes.len();
+                        item["actual_us"] = json!(time + (pts - target));
+                        item["video_time_us"] = json!(pts);
+                        item["jpeg_base64"] = json!(STANDARD.encode(bytes));
+                    }
+                    _ => item["error"] = json!("no_frame_within_tolerance"),
+                }
+            } else {
+                item["error"] = json!("gap")
+            }
+            results.push(item);
+        }
+        Ok(results)
+    })
+    .await
+}
+
+// Input seeking rounds to stream ticks. Trim again in microseconds before
+// selecting one frame, keeping timestamps relative to the start of the file.
+fn decode(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    target: i64,
+    deadline: Instant,
+) -> Result<Option<(i64, Vec<u8>)>> {
+    let log = dir.join("pts");
+    let out = dir.join("frame.jpg");
+    let mut cmd = Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-nostats",
+            "-y",
+            "-ss",
+            &format!("{}.{:06}", target / 1_000_000, target % 1_000_000),
+            "-copyts",
+            "-start_at_zero",
+            "-protocol_whitelist",
+            "file",
+            "-threads",
+            "2",
+            "-f",
+            "mov",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-vf",
+            &format!(
+                "settb=AVTB,trim=start_pts={target},showinfo,\
+                 scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
+            ),
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-f",
+            "mjpeg",
+        ])
+        .arg(&out)
+        .stderr(fs::File::create(&log)?)
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|_| {
+            Error::new(
+                "decoder_unavailable",
+                "Install FFmpeg on the server to read video frames.",
+            )
+        })?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                return Err(Error::new(
+                    "decode",
+                    "Could not read the video. Check the MP4 and its timing.",
+                ));
+            }
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::new(
+                "timeout",
+                "Video decoding timed out. Request fewer frames.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(log)?
+        .take(128 * 1024)
+        .read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let Some(pts) = first_frame_us(&text) else {
+        return Ok(None);
+    };
+    let data = fs::read(out)?;
+    Ok(data.starts_with(&[0xff, 0xd8]).then_some((pts, data)))
+}
+
+// Older FFmpeg versions print pts_time with six significant digits. Use the exact tick count.
+fn first_frame_us(log: &str) -> Option<i64> {
+    let mut lines = log.lines().filter(|l| l.starts_with("[Parsed_showinfo_"));
+    let (num, den) = lines
+        .find_map(|l| l.split_once("config in time_base: "))?
+        .1
+        .split_once(',')?
+        .0
+        .split_once('/')?;
+    let (num, den) = (num.parse::<i128>().ok()?, den.parse::<i128>().ok()?);
+    let ticks = lines
+        .find_map(|l| l.split_once(" pts:"))?
+        .1
+        .split_whitespace()
+        .next()?
+        .parse::<i128>()
+        .ok()?;
+    if num <= 0 || den <= 0 {
+        return None;
+    }
+    let us = ticks.checked_mul(num)?.checked_mul(1_000_000)?;
+    us.checked_add(den / 2)?.div_euclid(den).try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires FFmpeg on PATH"]
+    fn frame_seek_respects_microseconds_between_stream_ticks() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("ticks.mp4");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=30",
+                "-frames:v",
+                "3",
+                "-threads",
+                "1",
+                "-c:v",
+                "mpeg4",
+                "-video_track_timescale",
+                "15360",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // Both requests seek to tick 512. Only the first can use that frame.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        for (target, expected) in [(33_333, 33_333), (33_334, 66_667)] {
+            let (pts, _) = decode(&video, dir.path(), target, deadline)
+                .unwrap()
+                .unwrap();
+            assert_eq!(pts, expected);
+        }
+    }
+
+    #[test]
+    fn frame_time_keeps_microseconds() {
+        // FFmpeg 6.1 output for a 30 fps MP4.
+        let log = "\
+[Parsed_showinfo_0 @ 0000021808cc1540] config in time_base: 1/15360, frame_rate: 30/1
+[Parsed_showinfo_0 @ 0000021808cc1540] config out time_base: 0/0, frame_rate: 0/0
+[Parsed_showinfo_0 @ 0000021808cc1540] n:   0 pts:1895936 pts_time:123.433 duration:    512
+[Parsed_showinfo_0 @ 0000021808cc1540] n:   1 pts:1896448 pts_time:123.467 duration:    512
+";
+        assert_eq!(first_frame_us(log), Some(123_433_333));
+        // Small tick counts are padded.
+        let padded = log.replace("pts:1895936", "pts:    512");
+        assert_eq!(first_frame_us(&padded), Some(33_333));
+        // Never report the time of a later frame.
+        let unknown = log.replace("pts:1895936", "pts: NOPTS");
+        assert_eq!(first_frame_us(&unknown), None);
+        assert_eq!(first_frame_us(""), None);
+    }
+}

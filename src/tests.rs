@@ -1,4 +1,5 @@
 use super::*;
+mod scouting;
 use crate::core::store::{QuerySelection, Timestamps};
 use serde_json::json;
 use std::fs;

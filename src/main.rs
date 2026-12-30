@@ -1,5 +1,6 @@
 mod auth;
 mod core;
+mod frames;
 mod mcp;
 
 use crate::core::{
@@ -22,11 +23,11 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
 const DEFAULT_QUERY_SLOTS: u8 = 4;
 
@@ -134,6 +135,9 @@ struct App {
     db: Arc<Mutex<Store>>,
     readers: Arc<[Arc<Mutex<Reader>>]>,
     slots: Arc<Semaphore>,
+    scout_pull: Arc<Semaphore>,
+    frame_slots: Arc<Semaphore>,
+    videos: Arc<Path>,
     cloud: Option<Arc<Remote>>,
     auth: auth::Auth,
 }
@@ -156,6 +160,10 @@ impl App {
         Ok(Self {
             readers: readers.into(),
             slots: Arc::new(Semaphore::new(usize::from(slots))),
+            scout_pull: Arc::new(Semaphore::new(1)),
+            // Each FFmpeg decode uses two threads.
+            frame_slots: Arc::new(Semaphore::new(2)),
+            videos: db.video_dir().into(),
             db: Arc::new(Mutex::new(db)),
             auth,
             cloud: cloud.map(Arc::new),
@@ -169,6 +177,7 @@ impl App {
             // The gateway forwards this namespace unchanged. Only these POSTs
             // can use browser sessions. Keep token-only protocols outside it.
             .route("/api/logs", post(upload))
+            .route("/api/frames", post(frames::handle))
             .route("/api/query", post(query))
             .route("/api/build-query", post(build_query))
             .route("/api/catalog", post(catalog))
@@ -340,7 +349,53 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-async fn upload(State(app): State<App>, Query(info): Query<Upload>, req: Request) -> Response {
+async fn upload(State(app): State<App>, req: Request) -> Response {
+    let kind = req
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if kind == "application/json" || kind == "application/zip" {
+        if req.headers().contains_key("content-encoding") {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Send the original ZIP or JSON.",
+            )
+                .into_response();
+        }
+        if kind == "application/zip" {
+            return app
+                .run(req, MAX_UPLOAD, |db, data| db.scout_zip(data))
+                .await;
+        }
+        let data = match body(req, 1024).await {
+            Ok(data) => data,
+            Err(r) => return r,
+        };
+        // Slow downloads must not hold the library writer or fill the read pool.
+        let Ok(permit) = app.scout_pull.clone().try_acquire_owned() else {
+            return reply::<()>(Err(busy()));
+        };
+        let pair = blocking(move || {
+            let _permit = permit;
+            parse::<core::store::scouting::Pull>(&data)?.fetch()
+        })
+        .await;
+        return reply(match pair {
+            Ok(pair) => {
+                app.write(move |db| Ok(vec![db.import_scout(pair, false)?]))
+                    .await
+            }
+            Err(e) => Err(e),
+        });
+    }
+    let Query(info) = match Query::<Upload>::try_from_uri(req.uri()) {
+        Ok(q) => q,
+        Err(e) => return e.into_response(),
+    };
     let mut encodings = req.headers().get_all("content-encoding").iter();
     let gzip = match (encodings.next(), encodings.next()) {
         (None, None) => false,
@@ -447,7 +502,11 @@ async fn reprocess(State(app): State<App>, req: Request) -> Response {
         sha256: String,
     }
     app.run(req, 1024, |db, bytes| {
-        db.reprocess(&parse::<Reprocess>(bytes)?.sha256)
+        let hash = parse::<Reprocess>(bytes)?.sha256;
+        if let Some(row) = db.reprocess_scout(&hash)? {
+            return Ok(row);
+        }
+        Ok(serde_json::json!(db.reprocess(&hash)?))
     })
     .await
 }
@@ -517,11 +576,7 @@ impl App {
         &self,
         work: impl FnOnce(&mut Reader) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let permit =
-            tokio::time::timeout(Duration::from_secs(5), self.slots.clone().acquire_owned())
-                .await
-                .map_err(|_| busy())?
-                .map_err(|_| busy())?;
+        let permit = acquire(&self.slots).await?;
         let reader = self
             .readers
             .iter()
@@ -559,6 +614,13 @@ impl App {
         };
         reply(blocking(move || work(&mut db, &bytes)).await)
     }
+}
+
+async fn acquire(slots: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
+    tokio::time::timeout(Duration::from_secs(5), slots.clone().acquire_owned())
+        .await
+        .map_err(|_| busy())?
+        .map_err(|_| busy())
 }
 
 fn busy() -> Error {

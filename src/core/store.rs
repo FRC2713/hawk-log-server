@@ -22,6 +22,7 @@ mod event;
 mod knowledge;
 mod projection;
 mod quack;
+pub mod scouting;
 mod session;
 mod summaries;
 mod transfer;
@@ -264,6 +265,7 @@ impl Store {
             )?;
         }
         tx.execute_batch(include_str!("store/schema.sql"))?;
+        tx.execute_batch(include_str!("store/scouting.sql"))?;
         transfer::initialize(&tx)?;
         index_hoot_headers(&tx, &originals)?;
         alignment::backfill(&tx)?;
@@ -280,6 +282,10 @@ impl Store {
             spill,
             originals,
         })
+    }
+
+    pub fn video_dir(&self) -> PathBuf {
+        self.originals.with_file_name("videos")
     }
 
     pub fn reader(&self) -> Result<Reader> {

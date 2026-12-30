@@ -46,6 +46,28 @@ Check the season for offseason recordings. Import practice and competition robot
 
 Start with a new directory. To try one log, import the [two-sample Hoot fixture](tests/fixtures/synthetic-two-double.hoot) and run **Raw samples** under **SQL**. Keep original files for reimport.
 
+## Import scouting data
+
+Open **Import logs** and expand **Import scouting data**. Paste a match key such as `2026new_qm33` or a [match download link](https://frcscout.app/data?match=2026new_qm33) and select **Pull match**. For offline import, choose **Upload ZIP** and select a [Vision Scout event ZIP](https://frcscout.app/data) or an archive containing one folder per match with `meta.json` and `frames.json`. No robot assignment is required. An external analyzer can submit the same format.
+
+Choose **SQL** and **Scouting results**. See the [scouting guide](src/mcp/scouting.md) for track, launch and raw JSON queries. A repeat upload of the same pair is unchanged. New exports preserve previous revisions. Backup and restore include scouting exports. Push transfers robot logs only. Pull directly on each server or upload the ZIP there.
+
+### Supply video frames
+
+Scouting exports contain measurements. To serve images, install FFmpeg on the server's PATH and place a trusted recording at `videos/2026new_qm33.mp4` under the data directory. Add `videos/2026new_qm33.json` beside it. Back up this directory separately. Anyone with library read access can request these images.
+
+Use measured microseconds from auto start and from the beginning of the recording. The following example maps the first 20 seconds of play to a clip with five seconds of pre-roll. Replace these sample values with the recording's timing. List continuous ranges in order, with exclusive stops. Leave out any missing footage or replays. Each range assumes real-time playback.
+
+~~~json
+[{"match_start_us":0,"match_stop_us":20000000,"video_start_us":5000000}]
+~~~
+
+Request one to six images through MCP `get_match_frames` or POST the following JSON to `/api/frames`. The response includes the actual frame time. A timestamp outside the configured ranges returns a gap.
+
+~~~json
+{"match_key":"2026new_qm33","match_times_us":[6000000,6250000]}
+~~~
+
 ## Run a query
 
 Open **SQL**, choose an example or enter a read-only query, then select **Run query**. The editor and results stay on this page while you browse the library. **Fields** lists raw names and declared types. **Aligned samples** compares recordings when timing evidence is available.
@@ -103,7 +125,7 @@ $env:HAWK_LOG_SUITE_PUBLIC_KEY = './suite-public-key.pem'
 
 Point a Streamable HTTP MCP client at /mcp, for example https://logs.example.org/mcp. Use OAuth discovery and PKCE with suite sign-in, or supply an Authorization bearer token. Locally the endpoint is http://127.0.0.1:8787/mcp. Native OAuth grants allow MCP and read-only Quack. Browser cookies alone cannot authorize MCP.
 
-The 12 tools cover robot and session discovery, catalogs, raw fields, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). Start with list_robots and discover. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Only knowledge_save writes data. It requires the previous text to prevent overwriting another person's edit. Per-user SQL history and reruns are omitted.
+The 13 tools cover scouting, video frames, robot and session discovery, catalogs, raw fields, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). Start with list_robots and discover. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Only knowledge_save writes data. It requires the previous text to prevent overwriting another person's edit. Per-user SQL history and reruns are omitted.
 
 ## Direct DuckDB clients
 
@@ -230,7 +252,9 @@ Browser API endpoints under `/api/` accept POST with a personal or shared bearer
 | Path | Request and response |
 |---|---|
 | /api/logs | Raw file body or a single gzip stream with `Content-Encoding: gzip`. Both the request body and the original must fit the 128 MiB limit. Hashes and stored files use the original bytes. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
-| /api/catalog | Empty body. Returns the catalog revision, entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
+| /api/logs | For scouting, use `application/json` with `{"provider":"frcscout","match_key":"2026new_qm33"}` or `application/zip` with raw ZIP bytes. Limit 128 MiB compressed, 16 MiB per JSON file, 1 GiB total JSON and 2,048 archive entries. Inspect the returned array for imported, unchanged and failed matches. |
+| /api/frames | JSON with match_key and match_times_us. Returns an array with JPEGs as jpeg_base64 or a per-time error. |
+| /api/catalog | Empty body. Returns the catalog revision, scouting matches, entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
 | /api/reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |
 | /api/metadata | JSON with entry containing edited details and expected containing the previous metadata object. Stale edits return 409. |
 | /api/move-logs | JSON with revision, hashes, robot, team, season and apply. Preview with apply set to false, then confirm with the same revision and apply set to true. A stale revision returns 409. |

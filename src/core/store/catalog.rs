@@ -15,6 +15,7 @@ mod moves;
 #[derive(Serialize)]
 pub struct Catalog {
     pub revision: i64,
+    pub scouting: Vec<serde_json::Value>,
     pub recordings: HashMap<String, Recording>,
     pub entries: Vec<Entry>,
     pub uploads: Vec<UploadStatus>,
@@ -68,7 +69,11 @@ impl Reader {
                 ))
             })?
             .collect::<duckdb::Result<_>>()?;
+        let scouting=tx.prepare("SELECT match_key, sha256, exported_at FROM scout_matches ORDER BY match_key")?
+            .query_map([],|row|Ok(serde_json::json!({"match_key":row.get::<_,String>(0)?,"sha256":row.get::<_,String>(1)?,"exported_at":row.get::<_,String>(2)?})))?
+            .collect::<duckdb::Result<_>>()?;
         Ok(Catalog {
+            scouting,
             revision: tx.query_row("SELECT revision FROM server_state", [], |r| r.get(0))?,
             recordings,
             entries,

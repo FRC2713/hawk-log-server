@@ -9,6 +9,8 @@ use std::io::BufReader;
 struct Manifest {
     version: u32,
     entries: Vec<Entry>,
+    #[serde(default)]
+    scouting: Vec<String>,
 }
 
 pub(super) fn read_original(originals: &Path, entry: &Entry) -> Result<Vec<u8>> {
@@ -55,6 +57,25 @@ impl Store {
                 let bytes = self.original(entry)?;
                 save_original(&originals, &entry.path(&originals)?, &bytes)?;
             }
+            let scouting = self
+                .conn
+                .prepare("SELECT sha256 FROM scouting_exports ORDER BY sha256")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<duckdb::Result<Vec<_>>>()?;
+            let mut query = self
+                .conn
+                .prepare("SELECT meta_json,frames_json FROM scouting_exports WHERE sha256=?")?;
+            for hash in &scouting {
+                let pair =
+                    query.query_row([hash], |r| Ok(scouting::Pair::new(r.get(0)?, r.get(1)?)))?;
+                if pair.hash() != *hash {
+                    return Err(Error::new("backup", "Scouting export checksum mismatch."));
+                }
+                for (name, text) in [("meta", &pair.meta), ("frames", &pair.frames)] {
+                    let path = originals.join(format!("{hash}.{name}.json"));
+                    save_original(&originals, &path, text.as_bytes())?;
+                }
+            }
             let file = File::create_new(dir.join("manifest.json"))?;
             let count = entries.len();
             serde_json::to_writer(
@@ -62,6 +83,7 @@ impl Store {
                 &Manifest {
                     version: 3,
                     entries,
+                    scouting,
                 },
             )
             .map_err(|e| Error::new("backup", e))?;
@@ -88,6 +110,27 @@ impl Store {
         }
         publish(target, |dir| {
             let mut db = Self::open_with_options(dir, options)?;
+            for hash in manifest.scouting {
+                let invalid = || Error::new("invalid_backup", "Invalid scouting export checksum.");
+                if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                let read = |name: &str| -> Result<String> {
+                    let mut text = String::new();
+                    File::open(backup.join("originals").join(format!("{hash}.{name}.json")))?
+                        .take(scouting::MAX_FILE as u64 + 1)
+                        .read_to_string(&mut text)?;
+                    if text.len() > scouting::MAX_FILE {
+                        return Err(invalid());
+                    }
+                    Ok(text)
+                };
+                let pair = scouting::Pair::new(read("meta")?, read("frames")?);
+                if pair.hash() != hash {
+                    return Err(invalid());
+                }
+                db.import_scout(pair, false)?;
+            }
             let count = manifest.entries.len();
             for entry in manifest.entries {
                 let bytes = read_original(&backup.join("originals"), &entry)?;
