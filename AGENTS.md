@@ -2,7 +2,7 @@
 
 Prefer performant idiomatic Rust that is easy to read and maintain.
 
-When building UI elements, prefer using pre-existing elements instead of trying to invent new ones by joining others that don't necessarily belong.
+When building UI elements, prefer using pre-built elements part of our framework instead of trying to invent new ones by joining others that don't necessarily belong.
 
 This project has not shipped to anyone, there is no currently active user. Do not retain anything for 'legacy' or backward compatibility reasons. Instead, remove this sort of thing during refactors for cleaner code, easier maintenance, better performance.
 
