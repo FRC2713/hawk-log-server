@@ -23,6 +23,93 @@ fn archive(files: &[(&str, &Value)]) -> Vec<u8> {
 }
 
 #[test]
+fn scouting_search_respects_session_corrections_and_explicit_match_labels() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Store::open(root.path()).unwrap();
+    let path = root.path().join("test.wpilog");
+    for (filename, label) in [
+        ("MAREA_Q5.hoot", "Original"),
+        ("unknown.wpilog", "2026new_sf2m1"),
+        ("unlabeled.wpilog", "2026new_f1m2"),
+    ] {
+        let mut upload = info(filename);
+        upload.session = label.into();
+        if filename.ends_with(".hoot") {
+            db.upload(upload, HOOT).unwrap();
+        } else {
+            fixture::metadata_fixture(&path, &[("/value", "string", label.as_bytes().to_vec())]);
+            db.upload(upload, &fs::read(&path).unwrap()).unwrap();
+        }
+    }
+    let mut entry = db
+        .entries()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.filename.ends_with(".hoot"))
+        .unwrap();
+    let before = entry.metadata.clone();
+    entry.metadata.event_code = Some("2026mabos".into());
+    entry.metadata.match_number = Some(22);
+    db.edit(entry, &before).unwrap();
+    let missing = db.reader().unwrap().missing_scouting().unwrap();
+    assert_eq!(
+        json!(missing.keys),
+        json!(["2026mabos_qm22", "2026new_f1m2", "2026new_sf2m1"])
+    );
+}
+
+#[test]
+fn scouting_search_covers_the_library_once_and_preserves_concurrent_imports() {
+    use crate::core::store::scouting::{Pair, Pull};
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Store::open(root.path()).unwrap();
+    let reader = db.reader().unwrap();
+    let path = root.path().join("test.wpilog");
+    fixture::metadata_fixture(
+        &path,
+        &[
+            ("/FMSInfo/EventName", "string", b"NEW".to_vec()),
+            ("/FMSInfo/MatchType", "int64", 2_i64.to_le_bytes().to_vec()),
+            (
+                "/FMSInfo/MatchNumber",
+                "int64",
+                33_i64.to_le_bytes().to_vec(),
+            ),
+        ],
+    );
+    db.upload(info("recorded.wpilog"), &fs::read(&path).unwrap())
+        .unwrap();
+    for name in ["NEW_Q033.wpilog", "NEW_P1.wpilog", "practice.wpilog"] {
+        fixture::metadata_fixture(&path, &[("/value", "string", name.as_bytes().to_vec())]);
+        let mut upload = info(name);
+        upload.session = name.to_owned();
+        db.upload(upload, &fs::read(&path).unwrap()).unwrap();
+    }
+    let missing = reader.missing_scouting().unwrap();
+    assert_eq!(json!(missing.keys), json!(["2026new_qm33"]));
+    let (mut meta, frames) = export();
+    let original = db
+        .scout_zip(&archive(&[("meta.json", &meta), ("frames.json", &frames)]))
+        .unwrap();
+    let search = reader.missing_scouting().unwrap().search().unwrap();
+    assert_eq!(
+        search,
+        json!({"available":[],"unavailable":[],"covered":1,"unidentified_sessions":2})
+    );
+
+    let pull: Pull = serde_json::from_value(json!({
+        "provider":"frcscout","match_key":"2026new_qm33","only_missing":true
+    }))
+    .unwrap();
+    meta["exported_at"] = json!("2026-12-25T04:07:51+00:00");
+    let result = pull
+        .import(&mut db, Pair::new(meta.to_string(), frames.to_string()))
+        .unwrap();
+    assert_eq!(result["status"], "unchanged");
+    assert_eq!(result["sha256"], original[0]["sha256"]);
+}
+
+#[test]
 fn scouting_zip_rejects_duplicate_paths_before_import() {
     let root = tempfile::tempdir().unwrap();
     let mut db = Store::open(root.path()).unwrap();
@@ -116,6 +203,12 @@ async fn scouting_import_routes_and_queries() {
         }
     };
     let (meta, frames) = export();
+    let (status, missing) = post("/api/scouting/missing", "", vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        missing,
+        json!({"available":[],"unavailable":[],"covered":0,"unidentified_sessions":0})
+    );
     let bytes = archive(&[
         ("match/meta.json", &meta),
         ("match/frames.json", &frames),

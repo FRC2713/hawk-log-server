@@ -63,17 +63,28 @@
         </div>
       </fieldset>
     </form>
-    <details class="card pad">
-      <summary>Import scouting data</summary>
+    <div id="scouting" class="card pad stack">
+      <div class="row">
+        <div>
+          <h2>Import scouting data</h2>
+          <p>Check all logged matches for missing data on FRC Vision Scout.</p>
+        </div>
+        <button type="button" class="primary" id="scoutMissing">Import missing matches</button>
+        <button type="button" id="stopScouting" hidden>Stop</button>
+      </div>
+      <output id="scoutStatus"></output>
+      <details id="scoutReport" hidden>
+        <summary>Matches without scouting data</summary>
+        <div class="scroll"></div>
+      </details>
       <form id="scoutImport" class="row">
         <label>Match key or FRC Vision Scout link<input id="scoutKey" placeholder="2026new_qm33" required></label>
         <button>Pull match</button>
         <input id="scoutZip" type="file" accept=".zip" hidden>
         <button type="button" id="chooseScoutZip">Upload ZIP</button>
       </form>
-      <output id="scoutStatus"></output>
-      <div id="scoutCount"></div>
-    </details>
+      <small id="scoutCount"></small>
+    </div>
   </section>
 
   <section id="library" hidden>

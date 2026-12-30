@@ -108,14 +108,14 @@ function readResponse(status,text,statusText) {
     route();
     throw Error('Access denied. Check your token and reconnect.');
   }
-  if (status<200 || status>=300) throw Error(text || statusText);
+  if (status<200 || status>=300) throw Object.assign(Error(text || statusText),{status});
   return JSON.parse(text);
 }
 
-async function task(work,output='notice') {
+async function task(work,output='notice',lock='main') {
   if (busy) return;
   busy = true;
-  const controls = [document.querySelector('main'),document.querySelector('header'),el('metadata'),el('moveForm')];
+  const controls = document.querySelectorAll('header,#metadata,#moveForm,'+lock);
   for (const section of controls) section.inert = true;
   message(output);
   try { await work(); }
@@ -164,8 +164,65 @@ function options(id,items,placeholder) {
 function eventKey(info) {
   return info.event_code || info.event || '';
 }
+function pullMatch(key,only_missing=false) {
+  return post('/api/logs',JSON.stringify({provider:'frcscout',match_key:key,only_missing}),'application/json');
+}
+el('scoutMissing').onclick = () => task(async()=>{
+  const stop = el('stopScouting'), report = el('scoutReport');
+  let stopped = false;
+  stop.onclick = () => {
+    stopped = true;
+    stop.disabled = true;
+    message('scoutStatus','Stopping after the current request…');
+  };
+  stop.disabled = false;
+  stop.hidden = false;
+  el('scoutMissing').hidden = true;
+  report.hidden = true;
+  report.open = false;
+  try {
+    message('scoutStatus','Checking the library and FRC Vision Scout…');
+    const {available,unavailable,covered,unidentified_sessions} = await post('/api/scouting/missing');
+    available.sort(order.compare);
+    const failed = [];
+    let imported = 0, existing = covered, checked = 0;
+    for (const key of available) {
+      if (stopped) break;
+      message('scoutStatus','Importing '+key+' · '+checked+' of '+available.length+' checked · '+imported+' imported');
+      try {
+        const [result] = await pullMatch(key,true);
+        if (result.status==='imported') imported++;
+        else existing++;
+      } catch (error) {
+        if (error.status===404) unavailable.push(key);
+        else if (error.status===400 || error.status===503) failed.push(key+' — '+error.message);
+        else throw error;
+      }
+      checked++;
+    }
+    const remaining = available.length-checked;
+    const summary = [imported+' imported',existing+' already in the library',unavailable.length+' unavailable'];
+    if (failed.length) summary.push(failed.length+' failed');
+    if (remaining) summary.push(remaining+' left to check');
+    let text = (remaining?'Stopped. ':'')+summary.join(', ')+'.';
+    if (!available.length && !unavailable.length && !covered) text = 'No competition matches identified.';
+    if (unidentified_sessions) text += ' Skipped '+count(unidentified_sessions,'session')+' without a recognizable competition match.';
+    if (failed.length) text += ' Run the import again to retry failed matches.';
+    report.querySelector('div').replaceChildren(
+      ...failed.map(reason=>node('p','',reason)),
+      ...unavailable.sort(order.compare).map(key=>node('p','',key+' — Unavailable on FRC Vision Scout'))
+    );
+    report.hidden = !unavailable.length && !failed.length;
+    if (imported || existing!==covered) await reload();
+    message('scoutStatus',text,!!failed.length);
+  } finally {
+    stop.hidden = true;
+    el('scoutMissing').hidden = false;
+  }
+},'scoutStatus','main > section:not(#import),#upload,#scoutImport');
 function importScouting(file) {
   task(async () => {
+    el('scoutReport').hidden = true;
     let results;
     if (file) {
       message('scoutStatus','Importing '+file.name+'…');
@@ -178,7 +235,7 @@ function importScouting(file) {
         key = url.searchParams.get('match') || url.pathname.match(/^\/match\/([^/]+)/)?.[1] || '';
       }
       message('scoutStatus','Pulling match…');
-      results = await post('/api/logs',JSON.stringify({provider:'frcscout',match_key:key}),'application/json');
+      results = await pullMatch(key);
     }
     await reload();
     const total = status => results.filter(r=>r.status===status).length;

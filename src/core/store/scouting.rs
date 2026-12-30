@@ -3,6 +3,8 @@ use super::*;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Cursor};
 
+mod missing;
+
 pub(super) const MAX_FILE: usize = 16 * 1024 * 1024;
 
 fn invalid() -> Error {
@@ -30,6 +32,8 @@ pub fn valid_key(key: &str) -> bool {
 pub struct Pull {
     provider: String,
     match_key: String,
+    #[serde(default)]
+    only_missing: bool,
 }
 
 // The provider uploads both files within seconds, and its CDN caches each one separately.
@@ -46,57 +50,62 @@ pub struct Pair {
     pub(super) frames: String,
 }
 
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into()
+}
+
+fn download(agent: &ureq::Agent, path: &str) -> Result<(String, String)> {
+    let mut response = agent
+        .get(format!("https://frcscout.app/data/{path}"))
+        .header(
+            "User-Agent",
+            concat!("HawkLogServer/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(404) => {
+                Error::new("not_found", "No scouting data published for this match.")
+            }
+            _ => Error::new(
+                "download_failed",
+                "Could not reach FRC Vision Scout. Try again or upload a ZIP.",
+            ),
+        })?;
+    if !response.status().is_success() {
+        return Err(invalid());
+    }
+    let modified = response
+        .headers()
+        .get("last-modified")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_FILE as u64)
+        .read_to_vec()
+        .map_err(|_| invalid())?;
+    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+    Ok((text, modified))
+}
+
 impl Pull {
-    pub fn fetch(self) -> Result<Pair> {
-        let key = self.match_key;
-        if self.provider != "frcscout" || !valid_key(&key) {
+    pub fn fetch(&self) -> Result<Pair> {
+        let key = self.match_key.as_str();
+        if self.provider != "frcscout" || !valid_key(key) {
             return Err(Error::new(
                 "invalid_match",
                 "Enter an FRC Vision Scout match key such as 2026new_qm33.",
             ));
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .into();
-        let get = |name: &str| -> Result<(String, String)> {
-            let mut response = agent
-                .get(format!("https://frcscout.app/data/{key}/{name}.json"))
-                .header(
-                    "User-Agent",
-                    concat!("HawkLogServer/", env!("CARGO_PKG_VERSION")),
-                )
-                .call()
-                .map_err(|e| match e {
-                    ureq::Error::StatusCode(404) => {
-                        Error::new("not_found", "No scouting data published for this match.")
-                    }
-                    _ => Error::new(
-                        "download_failed",
-                        "Could not reach FRC Vision Scout. Try again or upload a ZIP.",
-                    ),
-                })?;
-            if !response.status().is_success() {
-                return Err(invalid());
-            }
-            let modified = response
-                .headers()
-                .get("last-modified")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_owned();
-            let bytes = response
-                .body_mut()
-                .with_config()
-                .limit(MAX_FILE as u64)
-                .read_to_vec()
-                .map_err(|_| invalid())?;
-            let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-            Ok((text, modified))
-        };
-        let (meta, meta_modified) = get("meta")?;
-        let (frames, frames_modified) = get("frames")?;
+        let agent = agent();
+        let (meta, meta_modified) = download(&agent, &format!("{key}/meta.json"))?;
+        let (frames, frames_modified) = download(&agent, &format!("{key}/frames.json"))?;
         if serde_json::from_str::<Value>(&meta).map_err(|_| invalid())?["id"] != key {
             return Err(invalid());
         }
@@ -108,10 +117,27 @@ impl Pull {
         }
         Ok(Pair { meta, frames })
     }
+
+    pub fn import(self, db: &mut Store, pair: Pair) -> Result<Value> {
+        // Another browser or ZIP import may have filled this gap during the download.
+        if self.only_missing
+            && let Some(hash) = db
+                .conn
+                .query_row(
+                    "SELECT sha256 FROM scout_matches WHERE match_key=?",
+                    [&self.match_key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+        {
+            return Ok(json!({"status":"unchanged","match_key":self.match_key,"sha256":hash}));
+        }
+        db.import_scout(pair, false)
+    }
 }
 
 impl Pair {
-    pub(super) fn new(meta: String, frames: String) -> Self {
+    pub(crate) fn new(meta: String, frames: String) -> Self {
         Self { meta, frames }
     }
     pub(super) fn hash(&self) -> String {

@@ -84,15 +84,23 @@ fn match_key(
     kind: Option<i64>,
     number: Option<i64>,
 ) -> Option<(&'static str, i64)> {
-    let hint = filename_match(filename.rsplit_once('.')?.0);
-    let number = number.filter(|n| *n > 0).or_else(|| hint.map(|h| h.2))?;
+    let hint = filename_match(filename.rsplit_once('.')?.0).map(|(_, k, n)| (k, n));
+    game(kind, number, hint)
+}
+
+pub(super) fn game(
+    kind: Option<i64>,
+    number: Option<i64>,
+    hint: Option<(&str, i64)>,
+) -> Option<(&'static str, i64)> {
+    let number = number.filter(|n| *n > 0).or_else(|| hint.map(|h| h.1))?;
     let kind = match kind {
         Some(1) => "P",
         Some(2) => "Q",
         Some(3) => "E",
         _ => match hint
-            .filter(|h| h.2 == number)?
-            .1
+            .filter(|h| h.1 == number)?
+            .0
             .to_ascii_uppercase()
             .as_str()
         {

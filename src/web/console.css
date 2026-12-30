@@ -93,6 +93,10 @@ a.session{width:100%;border-top:1px solid var(--line);font-weight:400;text-align
 .reviewGroups details{padding:8px 0;border-top:1px solid var(--line)}
 .reviewGroups small{margin:4px 0 0 16px}
 #importRobot{overflow-wrap:anywhere}
+#scoutImport{align-items:end}
+#scoutStatus:empty,#scoutCount:empty{display:none}
+#scoutReport .scroll{max-height:14em;overflow-wrap:anywhere}
+@media(max-width:690px){#scoutImport label{flex-basis:100%}}
 @media(max-width:880px){#filters{grid-template-columns:1fr 1fr}}
 @media(max-width:580px){#filters label:nth-child(-n+2){grid-column:1/-1}
 #filters{gap:9px}

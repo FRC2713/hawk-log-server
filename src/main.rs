@@ -177,6 +177,7 @@ impl App {
             // The gateway forwards this namespace unchanged. Only these POSTs
             // can use browser sessions. Keep token-only protocols outside it.
             .route("/api/logs", post(upload))
+            .route("/api/scouting/missing", post(missing_scouting))
             .route("/api/frames", post(frames::handle))
             .route("/api/query", post(query))
             .route("/api/build-query", post(build_query))
@@ -349,6 +350,17 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+async fn missing_scouting(State(app): State<App>, req: Request) -> Response {
+    if let Err(response) = body(req, 0).await {
+        return response;
+    }
+    reply(match app.read(|reader| reader.missing_scouting()).await {
+        Ok(missing) if missing.keys.is_empty() => missing.search(),
+        Ok(missing) => app.scout_download(move || missing.search()).await,
+        Err(e) => Err(e),
+    })
+}
+
 async fn upload(State(app): State<App>, req: Request) -> Response {
     let kind = req
         .headers()
@@ -375,22 +387,16 @@ async fn upload(State(app): State<App>, req: Request) -> Response {
             Ok(data) => data,
             Err(r) => return r,
         };
-        // Slow downloads must not hold the library writer or fill the read pool.
-        let Ok(permit) = app.scout_pull.clone().try_acquire_owned() else {
-            return reply::<()>(Err(busy()));
+        let pull = match parse::<core::store::scouting::Pull>(&data) {
+            Ok(pull) => pull,
+            Err(e) => return reply::<()>(Err(e)),
         };
-        let pair = blocking(move || {
-            let _permit = permit;
-            parse::<core::store::scouting::Pull>(&data)?.fetch()
-        })
-        .await;
-        return reply(match pair {
-            Ok(pair) => {
-                app.write(move |db| Ok(vec![db.import_scout(pair, false)?]))
-                    .await
-            }
-            Err(e) => Err(e),
-        });
+        return reply(
+            match app.scout_download(move || Ok((pull.fetch()?, pull))).await {
+                Ok((pair, pull)) => app.write(move |db| Ok(vec![pull.import(db, pair)?])).await,
+                Err(e) => Err(e),
+            },
+        );
     }
     let Query(info) = match Query::<Upload>::try_from_uri(req.uri()) {
         Ok(q) => q,
@@ -570,6 +576,23 @@ async fn push(State(app): State<App>, req: Request) -> Response {
 }
 
 impl App {
+    // Neither the index nor a match download should hold a database connection.
+    async fn scout_download<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let permit = self
+            .scout_pull
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+    }
+
     // The permit and the connection stay together in the blocking task even
     // if the client disconnects. Only small query bodies can queue.
     async fn read<T: Send + 'static>(

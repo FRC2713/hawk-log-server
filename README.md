@@ -48,7 +48,11 @@ Start with a new directory. To try one log, import the [two-sample Hoot fixture]
 
 ## Import scouting data
 
-Open **Import logs** and expand **Import scouting data**. Paste a match key such as `2026new_qm33` or a [match download link](https://frcscout.app/data?match=2026new_qm33) and select **Pull match**. For offline import, choose **Upload ZIP** and select a [Vision Scout event ZIP](https://frcscout.app/data) or an archive containing one folder per match with `meta.json` and `frames.json`. No robot assignment is required. An external analyzer can submit the same format.
+Open **Import logs** and choose **Import missing matches**. The server checks all identified competition matches in the library against the [FRC Vision Scout match list](https://frcscout.app/data/index.json). It skips matches that already have scouting data and imports each available match once. Keep the tab open. **Stop** finishes the current request. Run the import again to pick up remaining matches or newly published data.
+
+The search uses event codes, recorded match details, filenames and match labels. It recognizes qualifiers and standard double-elimination playoffs. Practice runs and sessions without a recognizable match are skipped. Correct the event code or match number in **Edit session** if needed.
+
+To import or refresh one match, paste a match key such as `2026new_qm33` or a [match download link](https://frcscout.app/data?match=2026new_qm33) and select **Pull match**. For offline import, choose **Upload ZIP** and select a [Vision Scout event ZIP](https://frcscout.app/data) or an archive containing one folder per match with `meta.json` and `frames.json`. No robot assignment is required. An external analyzer can submit the same format.
 
 Choose **SQL** and **Scouting results**. See the [scouting guide](src/mcp/scouting.md) for track, launch and raw JSON queries. A repeat upload of the same pair is unchanged. New exports preserve previous revisions. Backup and restore include scouting exports. Push transfers robot logs only. Pull directly on each server or upload the ZIP there.
 
@@ -254,6 +258,7 @@ Browser API endpoints under `/api/` accept POST with a personal or shared bearer
 | /api/logs | Raw file body or a single gzip stream with `Content-Encoding: gzip`. Both the request body and the original must fit the 128 MiB limit. Hashes and stored files use the original bytes. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
 | /api/logs | For scouting, use `application/json` with `{"provider":"frcscout","match_key":"2026new_qm33"}` or `application/zip` with raw ZIP bytes. Limit 128 MiB compressed, 16 MiB per JSON file, 1 GiB total JSON and 2,048 archive entries. Inspect the returned array for imported, unchanged and failed matches. |
 | /api/frames | JSON with match_key and match_times_us. Returns an array with JPEGs as jpeg_base64 or a per-time error. |
+| /api/scouting/missing | Empty body. Returns available and unavailable match keys without scouting data, the count already covered and the number of unidentified sessions. Send each available key to /api/logs with provider `frcscout` and `only_missing: true` to preserve concurrent imports. |
 | /api/catalog | Empty body. Returns the catalog revision, scouting matches, entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
 | /api/reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |
 | /api/metadata | JSON with entry containing edited details and expected containing the previous metadata object. Stale edits return 409. |
