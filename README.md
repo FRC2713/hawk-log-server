@@ -58,7 +58,9 @@ Choose **SQL** and **Scouting results**. See the [scouting guide](src/mcp/scouti
 
 ### Pull match videos
 
-Under **Import logs**, choose **Pull all videos** to save missing recordings for all identified logged matches and imported scouting matches. Keep the tab open. **Stop** finishes the current request. Another run skips saved videos. For a single match, enter its key or FRC Vision Scout link and choose **Pull video**. An agent can request one download with MCP `pull_match_video`.
+Under **Import logs**, choose **Pull all videos** to save missing recordings for all identified logged matches and imported scouting matches. Keep the tab open. **Stop** cancels a wait immediately or lets the current request finish. Another run skips saved videos. For a single match, enter its key or FRC Vision Scout link and choose **Pull video**. An agent can request one download with MCP `pull_match_video`.
+
+Bulk downloads pause for 2–5 seconds between matches. If YouTube limits requests, a connection fails or the server is busy, the browser retries after 5, 15 and 45 seconds. It tries any remaining temporary or unexplained download failures once more at the end. Open **Matches without video** for details. Missing, private or incompatible recordings are skipped.
 
 Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation) and FFmpeg on the server's PATH. See [team host setup](deploy/README.md#match-videos). Only download recordings you have permission to save. The server uses the latest imported scouting metadata or looks it up on FRC Vision Scout if no export is present. It downloads one silent YouTube MP4 at a time, up to 720p, 10 minutes and 256 MiB. Each download needs at least 1.25 GiB free before it starts.
 
@@ -267,7 +269,7 @@ Browser API endpoints under `/api/` accept POST with a personal or shared bearer
 | /api/logs | For scouting, use `application/json` with `{"provider":"frcscout","match_key":"2026new_qm33"}` or `application/zip` with raw ZIP bytes. Limit 128 MiB compressed, 16 MiB per JSON file, 1 GiB total JSON and 2,048 archive entries. Inspect the returned array for imported, unchanged and failed matches. |
 | /api/frames | JSON with match_key and match_times_us. Returns an array with JPEGs as jpeg_base64 or a per-time error. |
 | /api/videos/missing | Empty body. Returns the list of match keys to check in `available`, the count already saved in `covered`, and `unidentified_sessions`. |
-| /api/videos/pull | JSON with `match_key`. Returns `imported` or `unchanged`. A 404 means no match metadata or video ID was found. |
+| /api/videos/pull | JSON with `match_key`. Returns `imported` or `unchanged`. A 404 means the metadata or recording is unavailable. Temporary errors include throttling (429), upstream connection failure (502), busy (503) and download timeout (504). Other unclassified downloader failures return 424. |
 | /api/scouting/missing | Empty body. Returns available and unavailable match keys without scouting data, the count already covered and the number of unidentified sessions. Send each available key to /api/logs with provider `frcscout` and `only_missing: true` to preserve concurrent imports. |
 | /api/catalog | Empty body. Returns the catalog revision, scouting matches, entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
 | /api/reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |

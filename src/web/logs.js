@@ -1,4 +1,5 @@
 import {preview,detectTeams} from './preview.mjs';
+import {importMatches} from './match_imports.mjs';
 
 const value = id => el(id).value.trim();
 const count = (n, noun) => n.toLocaleString()+' '+noun+(n===1?'':'s');
@@ -167,8 +168,13 @@ function eventKey(info) {
 function pullMatch(key,only_missing=false) {
   return post('/api/logs',JSON.stringify({provider:'frcscout',match_key:key,only_missing}),'application/json');
 }
-function pullVideo(key) {
-  return post('/api/videos/pull',JSON.stringify({match_key:key}),'application/json');
+async function pullVideo(key) {
+  try {
+    return await post('/api/videos/pull',JSON.stringify({match_key:key}),'application/json');
+  } catch (error) {
+    if (error instanceof TypeError) throw Object.assign(Error('Lost connection to the server.'),{status:502});
+    throw error;
+  }
 }
 el('scoutMissing').onclick = () => importMissing(false);
 el('pullVideos').onclick = () => importMissing(true);
@@ -177,9 +183,9 @@ function importMissing(video) {
 }
 async function runImports(video) {
   const stop = el('stopScouting'), report = el('scoutReport');
-  let stopped = false;
+  const controller = new AbortController();
   stop.onclick = () => {
-    stopped = true;
+    controller.abort();
     stop.disabled = true;
     message('scoutStatus','Stopping after the current request…');
   };
@@ -192,39 +198,27 @@ async function runImports(video) {
   report.querySelector('summary').textContent = video?'Matches without video':'Matches without scouting data';
   try {
     message('scoutStatus',video?'Checking saved videos…':'Checking the library and FRC Vision Scout…');
-    const {available,unavailable=[],covered,unidentified_sessions} = await post(video?'/api/videos/missing':'/api/scouting/missing');
+    const {available,unavailable:missing=[],covered,unidentified_sessions} = await post(video?'/api/videos/missing':'/api/scouting/missing');
     available.sort(order.compare);
-    const failed = [];
-    let imported = 0, existing = covered, checked = 0;
-    for (const key of available) {
-      if (stopped) break;
-      message('scoutStatus',(video?'Downloading video for ':'Importing ')+key+' · '+checked+' of '+available.length+' checked · '+imported+' imported');
-      try {
-        const result = video ? await pullVideo(key) : (await pullMatch(key,true))[0];
-        if (result.status==='imported') imported++;
-        else existing++;
-      } catch (error) {
-        if (error.status===404) unavailable.push(key);
-        else if (error.status===400 || error.status===422 || error.status===503) failed.push(key+' — '+error.message);
-        else throw Error(imported+' imported. '+error.message);
-      }
-      checked++;
-    }
-    const remaining = available.length-checked;
-    const summary = [imported+' imported',existing+' already in the library',unavailable.length+' unavailable'];
-    if (failed.length) summary.push(failed.length+' failed');
+    const {imported,existing,unavailable,failed,remaining} = await importMatches(available,{
+      video,signal:controller.signal,progress:text=>message('scoutStatus',text),
+      pull:video?pullVideo:async key=>(await pullMatch(key,true))[0]
+    });
+    for (const key of missing) unavailable.set(key,'Unavailable on FRC Vision Scout');
+    const summary = [imported+' imported',(existing+covered)+' already in the library',unavailable.size+' unavailable'];
+    if (failed.size) summary.push(failed.size+' failed');
     if (remaining) summary.push(remaining+' left to check');
-    let text = (remaining?'Stopped. ':'')+(video?'Videos · ':'')+summary.join(', ')+'.';
-    if (!available.length && !unavailable.length && !covered) text = 'No competition matches identified.';
+    let text = (controller.signal.aborted?'Stopped. ':'')+(video?'Videos · ':'')+summary.join(', ')+'.';
+    if (!available.length && !unavailable.size && !covered) text = 'No competition matches identified.';
     if (unidentified_sessions) text += ' Skipped '+count(unidentified_sessions,'session')+' without a recognizable competition match.';
-    if (failed.length) text += ' Run the import again to retry failed matches.';
+    if (failed.size) text += ' Run the import again to retry failed matches.';
     report.querySelector('div').replaceChildren(
-      ...failed.map(reason=>node('p','',reason)),
-      ...unavailable.sort(order.compare).map(key=>node('p','',key+(video?' — No video listed':' — Unavailable on FRC Vision Scout')))
+      ...[...failed].map(([key,reason])=>node('p','',key+' — '+reason)),
+      ...[...unavailable.keys()].sort(order.compare).map(key=>node('p','',key+' — '+unavailable.get(key)))
     );
-    report.hidden = !unavailable.length && !failed.length;
-    if (!video && (imported || existing!==covered)) await reload();
-    message('scoutStatus',text,!!failed.length);
+    report.hidden = !unavailable.size && !failed.size;
+    if (!video && (imported || existing)) await reload();
+    message('scoutStatus',text,!!failed.size);
   } finally {
     stop.hidden = true;
     el('scoutMissing').hidden = false;

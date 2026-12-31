@@ -307,7 +307,12 @@ pub fn fetch_video_metadata(key: &str) -> Result<String> {
     if !valid_key(key) {
         return Err(invalid());
     }
-    Ok(download(&agent(), &format!("{key}/meta.json"))?.0)
+    download(&agent(), &format!("{key}/meta.json"))
+        .map(|(text, _)| text)
+        .map_err(|e| match e.code.as_str() {
+            "download_failed" => Error::new("video_network", "Could not reach FRC Vision Scout."),
+            _ => e,
+        })
 }
 
 pub fn frame_rate(m: &Value) -> Result<f64> {

@@ -1,6 +1,7 @@
 //! Download one video-only stream at a time. The browser drives the bulk queue.
 use super::*;
 use crate::core::store::scouting;
+use std::io::{Seek, SeekFrom};
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024 * 1024;
@@ -181,7 +182,84 @@ fn timing(meta: &Value) -> Result<Vec<Span>> {
     Ok(spans)
 }
 
+// Never forward raw downloader output. It can include signed URLs and local paths.
+fn download_error(log: &str) -> Error {
+    let log = log.to_ascii_lowercase();
+    // A warning from a different player client may precede the actual failure.
+    let reason = log
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("error:"))
+        .unwrap_or(&log);
+    let mentions = |patterns: &[&str]| patterns.iter().any(|s| reason.contains(s));
+    if mentions(&[
+        "http error 429",
+        "too many requests",
+        "rate-limited",
+        "rate limit",
+    ]) {
+        Error::new("video_rate_limited", "YouTube is limiting requests.")
+    } else if mentions(&[
+        "private video",
+        "video unavailable",
+        "video is unavailable",
+        "video has been removed",
+        "video is not available",
+        "video is no longer available",
+        "http error 404",
+    ]) {
+        Error::new("not_found", "The YouTube video is private or unavailable.")
+    } else if mentions(&["sign in", "captcha", "http error 403", "http error 401"]) {
+        Error::new(
+            "video_access_denied",
+            "YouTube denied access. Check playback from the server or supply a local recording.",
+        )
+    } else if mentions(&[
+        "http error 5",
+        "http error 408",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "connection closed",
+        "network is unreachable",
+        "name resolution",
+        "failed to resolve",
+        "getaddrinfo failed",
+        "remote end closed",
+        "incomplete read",
+        "incompleteread",
+        "downloaded bytes",
+    ]) {
+        Error::new("video_network", "The connection to YouTube failed.")
+    } else if mentions(&["requested format is not available", "no video formats"]) {
+        Error::new(
+            "video_format",
+            "No compatible MP4 was found. Check yt-dlp and the JavaScript runtime on the server.",
+        )
+    } else if mentions(&["larger than max-filesize", "does not pass filter"]) {
+        video_limit()
+    } else if mentions(&["no space left on device", "disk full"]) {
+        Error::new("disk_full", "Free space on the video drive and try again.")
+    } else {
+        Error::new(
+            "video_download_failed",
+            "yt-dlp could not download the video. Check the recording and update yt-dlp on the server.",
+        )
+    }
+}
+
+fn video_limit() -> Error {
+    Error::new(
+        "video_limit",
+        "Only finished videos up to 10 minutes and 256 MiB can be downloaded.",
+    )
+}
+
 fn download(id: &str, dir: &Path, file: &Path) -> Result<()> {
+    // yt-dlp reports filter and file size skips on stdout, errors on stderr.
+    let mut log = tempfile::tempfile_in(dir)?;
     let mut cmd = Command::new("yt-dlp");
     #[cfg(windows)]
     {
@@ -216,8 +294,8 @@ fn download(id: &str, dir: &Path, file: &Path) -> Result<()> {
         ])
         .arg(format!("https://www.youtube.com/watch?v={id}"))
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
         .spawn()
         .map_err(|_| {
             Error::new(
@@ -229,22 +307,27 @@ fn download(id: &str, dir: &Path, file: &Path) -> Result<()> {
     loop {
         let done = child.try_wait()?;
         let size = fs::metadata(file).map_or(0, |m| m.len());
-        if size > MAX_BYTES || Instant::now() >= deadline {
+        if size > MAX_BYTES || (done.is_none() && Instant::now() >= deadline) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::new(
-                "download_failed",
-                "Video exceeded 256 MiB or took over three minutes. Supply a local recording.",
-            ));
+            return Err(if size > MAX_BYTES {
+                video_limit()
+            } else {
+                Error::new(
+                    "video_timeout",
+                    "The video download timed out after three minutes.",
+                )
+            });
         }
         if let Some(status) = done {
             if status.success() && size > 0 {
                 return Ok(());
             }
-            return Err(Error::new(
-                "download_failed",
-                "Could not download the video. Check YouTube availability and update yt-dlp on the server.",
-            ));
+            let start = log.metadata()?.len().saturating_sub(16 * 1024);
+            log.seek(SeekFrom::Start(start))?;
+            let mut output = Vec::new();
+            log.take(16 * 1024).read_to_end(&mut output)?;
+            return Err(download_error(&String::from_utf8_lossy(&output)));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -281,6 +364,50 @@ fn publish(file: &Path, path: &Path, spans: &[Span]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_errors_report_the_final_problem_without_exposing_downloader_output() {
+        for (reason, code, status) in [
+            (
+                "HTTP Error 429: Too Many Requests",
+                "video_rate_limited",
+                429,
+            ),
+            (
+                "The current session has been rate-limited by YouTube",
+                "video_rate_limited",
+                429,
+            ),
+            ("HTTP Error 503: Service Unavailable", "video_network", 502),
+            ("[Errno 104] Connection reset by peer", "video_network", 502),
+            ("The read operation timed out", "video_network", 502),
+            ("Private video. Sign in to confirm", "not_found", 404),
+            ("Video unavailable", "not_found", 404),
+            (
+                "Sign in to confirm you're not a bot",
+                "video_access_denied",
+                400,
+            ),
+            ("HTTP Error 403: Forbidden", "video_access_denied", 400),
+            ("Requested format is not available", "video_format", 400),
+            ("[Errno 28] No space left on device", "disk_full", 500),
+            ("unrecognized failure", "video_download_failed", 424),
+        ] {
+            let log = format!(
+                "WARNING: HTTP Error 429\nERROR: [youtube] {reason} https://example.org/?token=secret"
+            );
+            let e = download_error(&log);
+            assert_eq!(e.code, code, "{reason}");
+            assert!(!e.message.contains("secret"));
+            assert_eq!(reply::<()>(Err(e)).status().as_u16(), status);
+        }
+        for skip in [
+            "File is larger than max-filesize",
+            "Match does not pass filter",
+        ] {
+            assert_eq!(download_error(skip).code, "video_limit");
+        }
+    }
 
     fn example() -> Value {
         json!({

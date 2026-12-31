@@ -212,6 +212,7 @@ impl App {
             .route("/console.css", get(async || asset("text/css", include_str!("web/console.css"))))
             .route("/console.js", get(async || asset("text/javascript", include_str!("web/console.js"))))
             .route("/preview.mjs", get(async || asset("text/javascript", include_str!("web/preview.mjs"))))
+            .route("/match_imports.mjs", get(async || asset("text/javascript", include_str!("web/match_imports.mjs"))))
             .route("/logs.js", get(move || {
                 let script = script.clone();
                 async move { asset("text/javascript", script) }
@@ -687,6 +688,10 @@ fn reply<T: Serialize>(result: Result<T>) -> Response {
                 "upload_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
                 "assignment_conflict" => StatusCode::CONFLICT,
                 "not_found" => StatusCode::NOT_FOUND,
+                "video_rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+                "video_network" => StatusCode::BAD_GATEWAY,
+                "video_timeout" => StatusCode::GATEWAY_TIMEOUT,
+                "video_download_failed" => StatusCode::FAILED_DEPENDENCY,
                 // The request body was received. A 408 can make the browser
                 // replay the entire POST after processing has rolled back.
                 "timeout" => StatusCode::UNPROCESSABLE_ENTITY,
