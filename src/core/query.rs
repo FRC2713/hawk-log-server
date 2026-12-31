@@ -391,6 +391,13 @@ pub(crate) fn execute(
     drop(watchdog);
     let result = c.check().and(result);
     result.map_err(|mut e| {
+        // DuckDB suggests server settings that a caller cannot change.
+        if e.message.contains("Out of Memory Error") {
+            e = Error::new(
+                "query_too_large",
+                "This query needed more memory than the server allows. Filter by source_id and field_id, use a shorter time range, or try again if another query was running.",
+            );
+        }
         e.details = Some(json!({"run_id":run_id,"snapshot_id":snapshot_id}));
         e
     })

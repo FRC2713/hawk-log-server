@@ -141,12 +141,25 @@ FROM telemetry.field_stats t
 JOIN fields f USING (source_id, field_id)
 JOIN sources s ON t.source_id = s.source_id;
 
+-- Names join each compact dictionary before its samples. Joined afterward,
+-- a filter on several names can make DuckDB hash the whole recording.
+CREATE OR REPLACE VIEW telemetry.named_samples AS
+SELECT f.name, f.declared_type, t.*
+FROM telemetry.samples t JOIN fields f ON t.field_id = f.field_id
+UNION ALL BY NAME
+SELECT f.name, f.declared_type, k.source_id, k.field_id, t.source_sequence, t.source_time_us, k.value_varchar
+FROM telemetry.hoot_strings t
+JOIN (telemetry.string_keys k JOIN fields f ON k.field_id = f.field_id) ON t.string_key = k.string_key
+UNION ALL BY NAME
+SELECT f.name, f.declared_type, k.source_id, k.field_id, d.source_sequence, d.source_time_us, d.value_double
+FROM telemetry.hoot_doubles d
+JOIN (telemetry.double_fields k JOIN fields f ON k.field_id = f.field_id) ON d.field_key = k.field_key;
+
 CREATE OR REPLACE VIEW records AS
-SELECT s.robot, s.session, s.filename, f.name, f.declared_type,
-       t.source_time_us + s.offset_us AS session_time_us, t.*,
+SELECT s.robot, s.session, s.filename, t.name, t.declared_type,
+       t.source_time_us + s.offset_us AS session_time_us, t.* EXCLUDE (name, declared_type),
        s.robot_id, s.session_id, s.event, s.event_code, s.source_label
-FROM telemetry.all_samples t
-JOIN fields f ON t.field_id = f.field_id
+FROM telemetry.named_samples t
 JOIN sources s ON t.source_id = s.source_id;
 
 -- Collapse simultaneous updates first. Only carry mode flags within one file.

@@ -740,6 +740,59 @@ fn failed_redecode_rolls_back_removed_rows() {
 }
 
 #[test]
+fn time_range_joins_fit_in_memory_and_oversized_queries_say_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = DatabaseOptions {
+        threads: 2,
+        memory_mib: 128,
+        spill_mib: 64,
+    };
+    let db = Store::open_with_options(dir.path(), options).unwrap();
+    // With this many recordings, DuckDB expects few samples in each one. If
+    // names join after the samples, it hashes all 1.5 million rows.
+    db.conn
+        .execute_batch(
+            "INSERT INTO robots VALUES ('r','Hawk',2713,2026);
+             INSERT INTO sessions(session_id,robot_id,session) VALUES ('s','r','Q1');
+             INSERT INTO source_files SELECT 'a'||i, 'sha'||i, 'a.hoot', 'hoot', NULL, NULL, NULL,
+                1500000, 0, 1500000 FROM range(30) t(i);
+             INSERT INTO alignments(source_id,session_id,offset_us) SELECT 'a'||i, 's', 5 FROM range(30) t(i);
+             INSERT INTO fields SELECT md5(s||'_'||i), 'a'||s, 'signal_'||i, 'double', NULL, NULL, NULL
+                FROM range(30) a(s), range(500) t(i);
+             INSERT INTO telemetry.double_fields SELECT s*500+i, 'a'||s, md5(s||'_'||i)
+                FROM range(30) a(s), range(500) t(i);
+             INSERT INTO telemetry.hoot_doubles SELECT i%500, i, i, i FROM range(1500000) t(i);
+             INSERT INTO telemetry.samples(source_id,field_id,source_sequence,source_time_us,value_boolean)
+                SELECT 'a0', md5('0_'||i%500), i, i, true FROM range(10000) t(i);",
+        )
+        .unwrap();
+    let reader = db.reader().unwrap();
+    let ranges = "WITH p(mode, a, b) AS (VALUES ('auto', 5, 750005), ('teleop', 750005, 1500005))
+        SELECT p.mode, r.name, count(r.value_double), max(r.value_double) FROM records r
+        JOIN p ON r.session_time_us >= p.a AND r.session_time_us < p.b
+        WHERE r.source_id='a0' AND r.name IN ('signal_1','signal_2') GROUP BY ALL ORDER BY ALL";
+    let expected = serde_json::json!([
+        ["auto", "signal_1", "1500", 749501.0],
+        ["auto", "signal_2", "1500", 749502.0],
+        ["teleop", "signal_1", "1500", 1499501.0],
+        ["teleop", "signal_2", "1500", 1499502.0]
+    ]);
+    assert_eq!(
+        serde_json::json!(reader.query(ranges).unwrap().rows),
+        expected
+    );
+    let error = reader
+        .query("SELECT list(concat(field_id, field_id, field_id, field_id)) FROM records")
+        .unwrap_err();
+    assert_eq!(error.code, "query_too_large");
+    assert!(!error.message.contains("SET "), "{}", error.message);
+    assert_eq!(
+        serde_json::json!(reader.query(ranges).unwrap().rows),
+        expected
+    );
+}
+
+#[test]
 fn readers_share_the_configured_duckdb_limits() {
     let dir = tempfile::tempdir().unwrap();
     let options = DatabaseOptions {
