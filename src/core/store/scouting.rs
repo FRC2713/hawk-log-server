@@ -289,9 +289,28 @@ impl Store {
     }
 }
 
-// Preserve the original frame indices. Never interpolate through known cuts or missing footage.
-fn project(conn: &Connection, hash: &str, m: &Value, f: &Value, count: i64) -> Result<()> {
-    let start = m["events"]["match_start"].as_i64();
+impl Reader {
+    pub fn video_metadata(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT meta_json FROM scout_matches JOIN scouting_exports USING (sha256)
+             WHERE scout_matches.match_key=?",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+}
+
+pub fn fetch_video_metadata(key: &str) -> Result<String> {
+    if !valid_key(key) {
+        return Err(invalid());
+    }
+    Ok(download(&agent(), &format!("{key}/meta.json"))?.0)
+}
+
+pub fn frame_rate(m: &Value) -> Result<f64> {
     let rate = match (m["fps_num"].as_f64(), m["fps_den"].as_f64()) {
         (Some(n), Some(d)) => n / d,
         _ => m["fps"].as_f64().ok_or_else(invalid)?,
@@ -299,13 +318,24 @@ fn project(conn: &Connection, hash: &str, m: &Value, f: &Value, count: i64) -> R
     if !(1.0..=240.0).contains(&rate) {
         return Err(invalid());
     }
-    let uncertain = [
+    Ok(rate)
+}
+
+pub fn has_clock_breaks(m: &Value) -> bool {
+    [
         &m["clock_gaps"],
         &m["broadcast_stalls"]["cuts"],
         &m["match_window"]["cuts"],
     ]
     .iter()
-    .any(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+    .any(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+}
+
+// Preserve the original frame indices. Never interpolate through known cuts or missing footage.
+fn project(conn: &Connection, hash: &str, m: &Value, f: &Value, count: i64) -> Result<()> {
+    let start = m["events"]["match_start"].as_i64();
+    let rate = frame_rate(m)?;
+    let uncertain = has_clock_breaks(m);
     let time = |frame: i64| {
         start
             .filter(|s| !uncertain && (0..count).contains(s))

@@ -118,7 +118,7 @@ fn tools() -> Vec<Value> {
         json!({
             "name":name, "description":description,
             "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
-            "annotations":{"readOnlyHint":name!="knowledge_save","openWorldHint":false}
+            "annotations":{"readOnlyHint":!matches!(name,"knowledge_save"|"pull_match_video"),"openWorldHint":name=="pull_match_video"}
         })
     };
     let string = |description: &str| json!({"type":"string","description":description});
@@ -148,6 +148,12 @@ fn tools() -> Vec<Value> {
             "Read one catalog, optionally scoped to a robot.",
             json!({"kind":{"type":"string","enum":["robots","sessions","sources","fields","alignments","matches"]},"robot":robot}),
             &["kind"],
+        ),
+        tool(
+            "pull_match_video",
+            "Download a match recording from YouTube to the shared library using FRC Vision Scout timing. Only when the user asks to download video. Existing files are preserved.",
+            json!({"match_key":string("FRC Vision Scout match key, such as 2026new_qm33")}),
+            &["match_key"],
         ),
         tool(
             "get_match_frames",
@@ -219,6 +225,7 @@ fn tools() -> Vec<Value> {
     deny_unknown_fields
 )]
 enum Tool {
+    PullMatchVideo(crate::frames::pull::VideoRequest),
     GetMatchFrames(crate::frames::FrameRequest),
     ReadGuide {
         topic: String,
@@ -413,6 +420,7 @@ fn field_query(robot: &str, text: &str, limit: usize) -> Result<String> {
 
 async fn run(app: &App, tool: Tool) -> Result<Value> {
     let sql = match tool {
+        Tool::PullMatchVideo(request) => return crate::frames::pull::pull(app,request).await,
         Tool::GetMatchFrames(request)=>return crate::frames::get(app,request).await.map(Value::Array),
         Tool::ReadGuide { topic } => {
             return guide(&topic).map(Value::from).ok_or_else(|| {

@@ -27,4 +27,6 @@ FROM scouting_exports JOIN scout_matches USING(sha256) WHERE scout_matches.match
 
 match_time_us is estimated elapsed microseconds from auto start, including the pause before teleop. Known cuts or missing clock spans can leave it null. Do not equate it to a scoreboard countdown, file time, source_time_us or session_time_us. Verify the event, match attempt and enable edges in periods before relating logs. Use a confirmed shared anchor and check drift. Otherwise report that alignment is unknown.
 
-Call get_match_frames with match_key and match_times_us (one to six integers). Requires separately registered footage. Report actual_us, any gaps and timing uncertainty. A frame is at or up to 50 ms after the requested time. Analysis frames contain measurements only.
+Call get_match_frames with match_key and match_times_us (one to six integers). Report actual_us, any gaps and timing uncertainty. A frame is at or up to 50 ms after the requested time. Analysis frames contain measurements only.
+
+If video is unavailable and the user asks to download it, call pull_match_video with match_key, then retry get_match_frames. This saves a silent recording and timing file on the shared server. Existing files are preserved. Automatic timing uses the scouting export's clock and YouTube offset. Check visible match events before assuming exact alignment. If the clock has cuts or the download fails, report the limitation.

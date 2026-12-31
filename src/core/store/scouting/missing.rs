@@ -43,7 +43,27 @@ fn named_game(label: &str) -> Option<(&'static str, i64)> {
 }
 
 impl Reader {
+    pub fn video_matches(&self) -> Result<(BTreeSet<String>, usize)> {
+        // Include scouting-only matches (ZIP imports) and logs awaiting a scout import.
+        let (mut logged, scouted, unidentified) = self.match_inventory()?;
+        logged.extend(scouted);
+        Ok((logged, unidentified))
+    }
+
     pub fn missing_scouting(&self) -> Result<Missing> {
+        let (mut keys, scouted, unidentified) = self.match_inventory()?;
+        let total = keys.len();
+        for key in scouted {
+            keys.remove(&key);
+        }
+        Ok(Missing {
+            covered: total - keys.len(),
+            unidentified,
+            keys,
+        })
+    }
+
+    fn match_inventory(&self) -> Result<(BTreeSet<String>, Vec<String>, usize)> {
         let tx = self.conn.unchecked_transaction()?;
         let mut keys = BTreeSet::new();
         let mut sessions = HashMap::new();
@@ -83,17 +103,12 @@ impl Reader {
                 keys.insert(key);
             }
         }
-        let total = keys.len();
-        let mut existing = tx.prepare("SELECT match_key FROM scout_matches")?;
-        let mut matches = existing.query([])?;
-        while let Some(row) = matches.next()? {
-            keys.remove(&row.get::<_, String>(0)?);
-        }
-        Ok(Missing {
-            covered: total - keys.len(),
-            unidentified: sessions.values().filter(|&&known| !known).count(),
-            keys,
-        })
+        let scouted = tx
+            .prepare("SELECT match_key FROM scout_matches")?
+            .query_map([], |r| r.get(0))?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        let unidentified = sessions.values().filter(|&&known| !known).count();
+        Ok((keys, scouted, unidentified))
     }
 }
 

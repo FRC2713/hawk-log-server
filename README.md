@@ -56,7 +56,15 @@ To import or refresh one match, paste a match key such as `2026new_qm33` or a [m
 
 Choose **SQL** and **Scouting results**. See the [scouting guide](src/mcp/scouting.md) for track, launch and raw JSON queries. A repeat upload of the same pair is unchanged. New exports preserve previous revisions. Backup and restore include scouting exports. Push transfers robot logs only. Pull directly on each server or upload the ZIP there.
 
-### Supply video frames
+### Pull match videos
+
+Under **Import logs**, choose **Pull all videos** to save missing recordings for all identified logged matches and imported scouting matches. Keep the tab open. **Stop** finishes the current request. Another run skips saved videos. For a single match, enter its key or FRC Vision Scout link and choose **Pull video**. An agent can request one download with MCP `pull_match_video`.
+
+Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation) and FFmpeg on the server's PATH. See [team host setup](deploy/README.md#match-videos). Only download recordings you have permission to save. The server uses the latest imported scouting metadata or looks it up on FRC Vision Scout if no export is present. It downloads one silent YouTube MP4 at a time, up to 720p, 10 minutes and 256 MiB. Each download needs at least 1.25 GiB free before it starts.
+
+Timing is estimated from the provider's auto-start frame, analysis frame rate and video offset. The server checks for decodable frames near both ends of play. It skips reported unseen intervals and rejects uncertain clocks or cuts. Check the alignment visually before making precise timing comparisons. If the provider has no usable recording, or if the timing needs correction, supply the files manually. Existing files are never replaced.
+
+### Supply video frames manually
 
 Scouting exports contain measurements. To serve images, install FFmpeg on the server's PATH and place a trusted recording at `videos/2026new_qm33.mp4` under the data directory. Add `videos/2026new_qm33.json` beside it. Back up this directory separately. Anyone with library read access can request these images.
 
@@ -129,7 +137,7 @@ $env:HAWK_LOG_SUITE_PUBLIC_KEY = './suite-public-key.pem'
 
 Point a Streamable HTTP MCP client at /mcp, for example https://logs.example.org/mcp. Use OAuth discovery and PKCE with suite sign-in, or supply an Authorization bearer token. Locally the endpoint is http://127.0.0.1:8787/mcp. Native OAuth grants allow MCP and read-only Quack. Browser cookies alone cannot authorize MCP.
 
-The 13 tools cover scouting, video frames, robot and session discovery, catalogs, raw fields, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). Start with list_robots and discover. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Only knowledge_save writes data. It requires the previous text to prevent overwriting another person's edit. Per-user SQL history and reruns are omitted.
+The 14 tools cover scouting, video frames, robot and session discovery, catalogs, raw fields, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). Start with list_robots and discover. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Two tools write data. `pull_match_video` adds a recording and timing file. `knowledge_save` requires the previous text to prevent overwriting another person's edit. Per-user SQL history and reruns are omitted.
 
 ## Direct DuckDB clients
 
@@ -258,6 +266,8 @@ Browser API endpoints under `/api/` accept POST with a personal or shared bearer
 | /api/logs | Raw file body or a single gzip stream with `Content-Encoding: gzip`. Both the request body and the original must fit the 128 MiB limit. Hashes and stored files use the original bytes. URL-encode robot and filename. Optional parameters are team, season and session. Returns sha256, source_id, session, observations and duplicate. |
 | /api/logs | For scouting, use `application/json` with `{"provider":"frcscout","match_key":"2026new_qm33"}` or `application/zip` with raw ZIP bytes. Limit 128 MiB compressed, 16 MiB per JSON file, 1 GiB total JSON and 2,048 archive entries. Inspect the returned array for imported, unchanged and failed matches. |
 | /api/frames | JSON with match_key and match_times_us. Returns an array with JPEGs as jpeg_base64 or a per-time error. |
+| /api/videos/missing | Empty body. Returns the list of match keys to check in `available`, the count already saved in `covered`, and `unidentified_sessions`. |
+| /api/videos/pull | JSON with `match_key`. Returns `imported` or `unchanged`. A 404 means no match metadata or video ID was found. |
 | /api/scouting/missing | Empty body. Returns available and unavailable match keys without scouting data, the count already covered and the number of unidentified sessions. Send each available key to /api/logs with provider `frcscout` and `only_missing: true` to preserve concurrent imports. |
 | /api/catalog | Empty body. Returns the catalog revision, scouting matches, entries, read-only recordings keyed by SHA-256, cloud destination or null, and upload statuses. |
 | /api/reprocess | JSON with sha256. Re-decodes one retained original and returns an import receipt. Requires personal token, shared API token or same-origin browser access. |

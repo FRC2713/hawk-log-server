@@ -66,6 +66,21 @@ Use `HAWK_LOG_DATA=/var/lib/hawk-log-server/logs` for a fresh library. The serve
 
 Keep `HAWK_LOG_QUACK_PORT=9494` and `HAWK_LOG_QUACK_EXTENSIONS=/opt/hawk-log-server/current/extensions` for the packaged routes. The supplied settings share two DuckDB workers, 3072 MiB of buffers and 8192 MiB of temporary disk space across all clients. The service has a 6 GiB memory limit. Four browser or MCP reads and 16 Quack connections are allowed by default.
 
+### Match videos
+
+Server updates preserve the video directory. Downloading recordings also requires FFmpeg and a current [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation) on the service PATH. On Debian or Ubuntu, run these commands as root for a dedicated installation.
+
+```sh
+apt update && apt install -y ffmpeg python3-venv
+python3 -m venv /opt/hawk-log-server/video-tools
+/opt/hawk-log-server/video-tools/bin/pip install -U 'yt-dlp[default]'
+ln -s /opt/hawk-log-server/video-tools/bin/yt-dlp /usr/local/bin/yt-dlp
+sudo -u hawk-log-server yt-dlp --version
+sudo -u hawk-log-server ffmpeg -version
+```
+
+For full YouTube support, install [Deno on the service PATH](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Keep the executables outside home directories. Repeat the pip command to update yt-dlp. Use **Import logs → Pull video** to test one match before **Pull all videos**. Allow up to 256 MiB per match under `$HAWK_LOG_DATA/videos`. Anyone with library access can request frames. Back up this directory separately from the nightly snapshot.
+
 ## 4. Connect the suite
 
 Caddy reaches the server over WireGuard. The suite runs the Linode's end in its

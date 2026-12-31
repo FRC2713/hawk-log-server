@@ -136,6 +136,7 @@ struct App {
     readers: Arc<[Arc<Mutex<Reader>>]>,
     slots: Arc<Semaphore>,
     scout_pull: Arc<Semaphore>,
+    video_pull: Arc<Semaphore>,
     frame_slots: Arc<Semaphore>,
     videos: Arc<Path>,
     cloud: Option<Arc<Remote>>,
@@ -161,6 +162,7 @@ impl App {
             readers: readers.into(),
             slots: Arc::new(Semaphore::new(usize::from(slots))),
             scout_pull: Arc::new(Semaphore::new(1)),
+            video_pull: Arc::new(Semaphore::new(1)),
             // Each FFmpeg decode uses two threads.
             frame_slots: Arc::new(Semaphore::new(2)),
             videos: db.video_dir().into(),
@@ -179,6 +181,8 @@ impl App {
             .route("/api/logs", post(upload))
             .route("/api/scouting/missing", post(missing_scouting))
             .route("/api/frames", post(frames::handle))
+            .route("/api/videos/missing", post(frames::pull::missing))
+            .route("/api/videos/pull", post(frames::pull::handle))
             .route("/api/query", post(query))
             .route("/api/build-query", post(build_query))
             .route("/api/catalog", post(catalog))
@@ -687,7 +691,12 @@ fn reply<T: Serialize>(result: Result<T>) -> Response {
                 // replay the entire POST after processing has rolled back.
                 "timeout" => StatusCode::UNPROCESSABLE_ENTITY,
                 "busy" => StatusCode::SERVICE_UNAVAILABLE,
-                "io" | "disk_full" | "database" | "internal" => StatusCode::INTERNAL_SERVER_ERROR,
+                "io"
+                | "disk_full"
+                | "database"
+                | "internal"
+                | "decoder_unavailable"
+                | "downloader_unavailable" => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };
             (status, e.message).into_response()

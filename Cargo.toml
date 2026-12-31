@@ -16,6 +16,7 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 flate2 = "1"
+fs2 = "0.4.3"
 tempfile = "3"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "form", "tokio"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "macros", "sync", "time"] }

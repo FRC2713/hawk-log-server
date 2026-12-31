@@ -1,6 +1,6 @@
 # Scouting imports and match video
 
-Hawk Log Server stores completed exports. A separate analyzer on any machine, including the Mac mini, can create the same ZIP. Hawk does not run models, acquire footage or manage analysis jobs. See the [operator instructions](../README.md#import-scouting-data) and [agent guide](../src/mcp/scouting.md).
+Hawk Log Server stores completed exports and can [pull match videos](../README.md#pull-match-videos). A separate analyzer on any machine, including the Mac mini, can create the same ZIP. The analyzer handles model runs and job management. See the [operator instructions](../README.md#import-scouting-data) and [agent guide](../src/mcp/scouting.md).
 
 ## Import and storage
 
@@ -22,7 +22,7 @@ The [team page](https://frcscout.app/js/teampage.js) can use separate [season fi
 
 An uninterrupted export uses the measured auto-start frame and rational frame rate to estimate elapsed match microseconds. Missing start evidence, reported clock gaps or cuts can leave the whole match unaligned. Original frame indices remain available. Before comparing robot logs the agent must verify the attempt and align enable transitions independently.
 
-[Frame retrieval](../src/frames.rs) reads one operator-supplied MP4 per match key. Its JSON timing file maps continuous intervals to video time. `POST /api/frames` and MCP `get_match_frames` share one implementation. FFmpeg seeks forward to a picture within 50 ms of each requested time and returns the observed presentation timestamp. Images are unavailable outside declared coverage. Back up video separately. Server backups include scouting data, while server-to-server log push covers robot logs only.
+[Frame retrieval](../src/frames.rs) reads one downloaded or operator-supplied MP4 per match key. Its JSON timing file maps continuous intervals to video time. `POST /api/frames` and MCP `get_match_frames` share one implementation. FFmpeg seeks forward to a picture within 50 ms of each requested time and returns the observed presentation timestamp. Images are unavailable outside declared coverage. Back up video separately. Server backups include scouting data, while server-to-server log push covers robot logs only.
 
 ## Verification examples
 

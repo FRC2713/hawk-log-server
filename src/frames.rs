@@ -1,5 +1,6 @@
-//! Only the server operator can register a video and its measured time spans.
+//! Read frames from operator-supplied videos and downloaded match recordings.
 use super::*;
+pub(super) mod pull;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
@@ -15,7 +16,7 @@ pub struct FrameRequest {
     match_times_us: Vec<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Span {
     match_start_us: i64,
@@ -51,7 +52,7 @@ pub async fn get(app: &App, request: FrameRequest) -> Result<Vec<Value>> {
         let missing = || {
             Error::new(
                 "video_not_available",
-                "Add a local MP4 and its timing file for this match.",
+                "Use Pull video under Import logs or add the MP4 and its timing file on the server.",
             )
         };
         let file = fs::File::open(path.with_extension("json")).map_err(|_| missing())?;

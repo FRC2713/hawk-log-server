@@ -45,11 +45,23 @@ async fn scouting_frames_require_registered_media_and_covered_times() {
     let videos = dir.path().join("videos");
     std::fs::create_dir_all(&videos).unwrap();
     std::fs::write(videos.join("2026new_qm33.mp4"), []).unwrap();
+    let pull = json!({"match_key":"2026new_qm33"});
+    let partial = invoke(&router, "pull_match_video", pull.clone()).await;
+    assert_eq!(partial["error"]["code"], "incomplete_video");
+    let invalid = invoke(
+        &router,
+        "pull_match_video",
+        json!({"match_key":"../2026new_qm33"}),
+    )
+    .await;
+    assert_eq!(invalid["error"]["code"], "invalid_arguments");
     std::fs::write(
         videos.join("2026new_qm33.json"),
         r#"[{"match_start_us":0,"match_stop_us":100,"video_start_us":42}]"#,
     )
     .unwrap();
+    let existing = invoke(&router, "pull_match_video", pull).await;
+    assert_eq!(existing["data"]["status"], "unchanged");
     let result = invoke(&router, "get_match_frames", args).await;
     assert_eq!(result["data"][0]["error"], "gap");
 }
@@ -131,12 +143,17 @@ async fn transport_requires_auth_and_exposes_guides() {
     assert_eq!(init["serverInfo"]["title"], "Hawk Log Server");
     let listed = rpc(&router, "tools/list", json!({})).await;
     let tools = listed["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
+    assert!(tools.iter().any(|t| t["name"] == "pull_match_video"));
     assert!(tools.iter().any(|t| t["name"] == "get_match_frames"));
     for t in tools {
         assert_eq!(
             t["annotations"]["readOnlyHint"],
-            t["name"] != "knowledge_save"
+            t["name"] != "knowledge_save" && t["name"] != "pull_match_video"
+        );
+        assert_eq!(
+            t["annotations"]["openWorldHint"],
+            t["name"] == "pull_match_video"
         );
     }
     let resources = rpc(&router, "resources/list", json!({})).await;

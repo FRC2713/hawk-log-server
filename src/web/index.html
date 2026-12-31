@@ -66,12 +66,19 @@
     <div id="scouting" class="card pad stack">
       <div class="row">
         <div>
-          <h2>Import scouting data</h2>
-          <p>Check all logged matches for missing data on FRC Vision Scout.</p>
+          <h2>Scouting and match video</h2>
+          <p>Check logged matches for missing scouting data.</p>
         </div>
         <button type="button" class="primary" id="scoutMissing">Import missing matches</button>
-        <button type="button" id="stopScouting" hidden>Stop</button>
       </div>
+      <div class="row">
+        <div>
+          <strong>Match videos</strong>
+          <small>Save missing videos for logged and scouted matches on this server. Up to 256 MiB each.</small>
+        </div>
+        <button type="button" id="pullVideos">Pull all videos</button>
+      </div>
+      <button type="button" id="stopScouting" hidden>Stop</button>
       <output id="scoutStatus"></output>
       <details id="scoutReport" hidden>
         <summary>Matches without scouting data</summary>
@@ -80,6 +87,7 @@
       <form id="scoutImport" class="row">
         <label>Match key or FRC Vision Scout link<input id="scoutKey" placeholder="2026new_qm33" required></label>
         <button>Pull match</button>
+        <button type="button" id="pullVideo">Pull video</button>
         <input id="scoutZip" type="file" accept=".zip" hidden>
         <button type="button" id="chooseScoutZip">Upload ZIP</button>
       </form>

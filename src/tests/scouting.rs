@@ -228,6 +228,16 @@ async fn scouting_import_routes_and_queries() {
     let (_, catalog) = post("/api/catalog", "", vec![]).await;
     assert_eq!(catalog["scouting"][0]["match_key"], "2026new_qm33");
     let hash = &catalog["scouting"][0]["sha256"];
+    let (_, videos) = post("/api/videos/missing", "", vec![]).await;
+    assert_eq!(videos["available"], json!(["2026new_qm33"]));
+    let (status, _) = post(
+        "/api/videos/pull",
+        "application/json",
+        br#"{"match_key":"2026new_qm33"}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!root.path().join("videos").exists());
     let (_, result) = post(
         "/api/reprocess",
         "application/json",

@@ -167,7 +167,15 @@ function eventKey(info) {
 function pullMatch(key,only_missing=false) {
   return post('/api/logs',JSON.stringify({provider:'frcscout',match_key:key,only_missing}),'application/json');
 }
-el('scoutMissing').onclick = () => task(async()=>{
+function pullVideo(key) {
+  return post('/api/videos/pull',JSON.stringify({match_key:key}),'application/json');
+}
+el('scoutMissing').onclick = () => importMissing(false);
+el('pullVideos').onclick = () => importMissing(true);
+function importMissing(video) {
+  return task(()=>runImports(video),'scoutStatus','main > section:not(#import),#upload,#scoutImport');
+}
+async function runImports(video) {
   const stop = el('stopScouting'), report = el('scoutReport');
   let stopped = false;
   stop.onclick = () => {
@@ -178,25 +186,27 @@ el('scoutMissing').onclick = () => task(async()=>{
   stop.disabled = false;
   stop.hidden = false;
   el('scoutMissing').hidden = true;
+  el('pullVideos').hidden = true;
   report.hidden = true;
   report.open = false;
+  report.querySelector('summary').textContent = video?'Matches without video':'Matches without scouting data';
   try {
-    message('scoutStatus','Checking the library and FRC Vision Scout…');
-    const {available,unavailable,covered,unidentified_sessions} = await post('/api/scouting/missing');
+    message('scoutStatus',video?'Checking saved videos…':'Checking the library and FRC Vision Scout…');
+    const {available,unavailable=[],covered,unidentified_sessions} = await post(video?'/api/videos/missing':'/api/scouting/missing');
     available.sort(order.compare);
     const failed = [];
     let imported = 0, existing = covered, checked = 0;
     for (const key of available) {
       if (stopped) break;
-      message('scoutStatus','Importing '+key+' · '+checked+' of '+available.length+' checked · '+imported+' imported');
+      message('scoutStatus',(video?'Downloading video for ':'Importing ')+key+' · '+checked+' of '+available.length+' checked · '+imported+' imported');
       try {
-        const [result] = await pullMatch(key,true);
+        const result = video ? await pullVideo(key) : (await pullMatch(key,true))[0];
         if (result.status==='imported') imported++;
         else existing++;
       } catch (error) {
         if (error.status===404) unavailable.push(key);
-        else if (error.status===400 || error.status===503) failed.push(key+' — '+error.message);
-        else throw error;
+        else if (error.status===400 || error.status===422 || error.status===503) failed.push(key+' — '+error.message);
+        else throw Error(imported+' imported. '+error.message);
       }
       checked++;
     }
@@ -204,23 +214,27 @@ el('scoutMissing').onclick = () => task(async()=>{
     const summary = [imported+' imported',existing+' already in the library',unavailable.length+' unavailable'];
     if (failed.length) summary.push(failed.length+' failed');
     if (remaining) summary.push(remaining+' left to check');
-    let text = (remaining?'Stopped. ':'')+summary.join(', ')+'.';
+    let text = (remaining?'Stopped. ':'')+(video?'Videos · ':'')+summary.join(', ')+'.';
     if (!available.length && !unavailable.length && !covered) text = 'No competition matches identified.';
     if (unidentified_sessions) text += ' Skipped '+count(unidentified_sessions,'session')+' without a recognizable competition match.';
     if (failed.length) text += ' Run the import again to retry failed matches.';
     report.querySelector('div').replaceChildren(
       ...failed.map(reason=>node('p','',reason)),
-      ...unavailable.sort(order.compare).map(key=>node('p','',key+' — Unavailable on FRC Vision Scout'))
+      ...unavailable.sort(order.compare).map(key=>node('p','',key+(video?' — No video listed':' — Unavailable on FRC Vision Scout')))
     );
     report.hidden = !unavailable.length && !failed.length;
-    if (imported || existing!==covered) await reload();
+    if (!video && (imported || existing!==covered)) await reload();
     message('scoutStatus',text,!!failed.length);
   } finally {
     stop.hidden = true;
     el('scoutMissing').hidden = false;
+    el('pullVideos').hidden = false;
   }
-},'scoutStatus','main > section:not(#import),#upload,#scoutImport');
-function importScouting(file) {
+}
+el('pullVideo').onclick = () => {
+  if (el('scoutKey').reportValidity()) importScouting(null,true);
+};
+function importScouting(file,video=false) {
   task(async () => {
     el('scoutReport').hidden = true;
     let results;
@@ -233,6 +247,12 @@ function importScouting(file) {
         const url = new URL(key);
         if (url.origin!=='https://frcscout.app') throw Error('Enter an FRC Vision Scout link or match key.');
         key = url.searchParams.get('match') || url.pathname.match(/^\/match\/([^/]+)/)?.[1] || '';
+      }
+      if (video) {
+        message('scoutStatus','Downloading video for '+key+'…');
+        const result = await pullVideo(key);
+        message('scoutStatus',result.status==='imported'?'Saved video for '+key+'.':'Video for '+key+' is already in the library.');
+        return;
       }
       message('scoutStatus','Pulling match…');
       results = await pullMatch(key);
