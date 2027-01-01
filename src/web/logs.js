@@ -6,7 +6,7 @@ const value = id => el(id).value.trim();
 const count = (n, noun) => n.toLocaleString()+' '+noun+(n===1?'':'s');
 const order = new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 let token = '', busy = false;
-let entries = [], recordings = {}, sessions = new Map(), robots = new Map();
+let entries = [], recordings = {}, sessions = new Map(), robots = new Map(), robotNotes = {}, devices = [];
 let queue = [], selected;
 let preferDetected = false;
 let revision, subset, savedFilters, moveRequest;
@@ -276,6 +276,8 @@ async function reload() {
   el('moveResult').hidden = true;
   entries = data.entries;
   recordings = data.recordings;
+  robotNotes = data.robot_notes;
+  devices = data.devices;
   sessions = new Map();
   robots = new Map();
   const events = new Map(), sources = new Map(), labels = new Map();
@@ -875,7 +877,32 @@ function showDetail() {
   for (const [title,body] of [['Session notes',m.notes],['Team knowledge',m.knowledge]]) {
     if (body) el('annotations').append(node('h2','',title),node('p','',body));
   }
+  const robot = data[0].robot_id;
+  el('robotNotes').textContent = robotNotes[robot] || 'No notes for this robot.';
+  const named = devices.filter(d=>d.robot_id===robot);
+  el('devices').hidden = !named.length;
+  table('deviceRows',['Device','Name','Source','Recordings'],
+    named.map(d=>[d.device,d.name,d.source_label,d.recordings]));
 }
+el('editRobot').onclick = () => {
+  el('robotScope').textContent = 'Shown in every session for '+robotLabel(selected[0].metadata)+'.';
+  el('robotText').value = robotNotes[recordings[selected[0].sha256].robot_id] ?? '';
+  message('robotSaved');
+  el('robotDetails').showModal();
+};
+el('robotDetails').oncancel = event => { if (busy) event.preventDefault(); };
+el('robotForm').onsubmit = event => {
+  event.preventDefault();
+  task(async()=>{
+    const robot_id = recordings[selected[0].sha256].robot_id, body = el('robotText').value;
+    message('robotSaved','Saving changes…');
+    await post('/api/robot-notes',JSON.stringify({robot_id,expected:robotNotes[robot_id]??'',body}),'application/json');
+    robotNotes[robot_id] = body;
+    el('robotDetails').close();
+    showDetail();
+    message('notice','Changes saved.');
+  },'robotSaved');
+};
 el('edit').onclick = () => {
   const m = selected[0].metadata;
   for (const key of ['date','event','notes','knowledge']) el(key).value = m[key]??'';

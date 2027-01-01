@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS knowledge (
     session_id VARCHAR PRIMARY KEY,
     body VARCHAR NOT NULL
 );
+-- Facts about a robot that its logs can't show. Kept out of session details so
+-- an edit never conflicts with an upload.
+CREATE TABLE IF NOT EXISTS robot_notes (robot_id VARCHAR PRIMARY KEY, body VARCHAR NOT NULL);
 CREATE TABLE IF NOT EXISTS source_files (
     source_id VARCHAR PRIMARY KEY,
     sha256 VARCHAR UNIQUE NOT NULL,
@@ -179,16 +182,35 @@ CREATE TABLE IF NOT EXISTS telemetry.device_periods (
     samples BIGINT, auto_us BIGINT NOT NULL, teleop_us BIGINT NOT NULL,
     returned BOOLEAN NOT NULL, restarted BOOLEAN NOT NULL
 );
+-- The mechanism whose readings match a device in the same session.
+CREATE TABLE IF NOT EXISTS telemetry.device_names (
+    source_id VARCHAR NOT NULL, device VARCHAR NOT NULL, name VARCHAR NOT NULL,
+    PRIMARY KEY (source_id, device)
+);
+-- A renumbered device has a row for each name.
+CREATE OR REPLACE VIEW devices AS
+SELECT robot_id, source_label, device, name, count(*) AS recordings,
+       min(recorded_us) AS first_recorded_us, max(recorded_us) AS last_recorded_us
+FROM telemetry.device_names JOIN sources USING (source_id)
+GROUP BY ALL;
+-- A short or idle recording can't name every device, so use the nearest one that did.
+CREATE OR REPLACE VIEW device_labels AS
+SELECT s.source_id, n.device,
+       arg_min(n.name, (coalesce(abs(s.recorded_us - o.recorded_us), 9e18), o.source_id)) AS name
+FROM telemetry.device_names n JOIN sources o USING (source_id)
+JOIN sources s ON s.robot_id=o.robot_id AND s.source_label=o.source_label
+GROUP BY s.source_id, n.device;
 CREATE OR REPLACE VIEW device_periods AS
-SELECT s.robot_id, s.session_id, s.session, s.source_label, p.*,
+SELECT s.robot_id, s.session_id, s.session, s.source_label, l.name AS device_name, p.*,
        p.start_us + s.offset_us AS session_start_us, p.stop_us + s.offset_us AS session_stop_us,
        -- Current and soft limits, and brownouts of a motor's bridge, happen in every match.
        regexp_matches(p.signal, '_(stator_curr_limit|supply_curr_limit|bridge_brownout|'
            || 'forward_soft_limit|reverse_soft_limit|forward_hard_limit|reverse_hard_limit|'
            || 'static_brake_disabled)$') AS routine
-FROM telemetry.device_periods p JOIN sources s USING (source_id);
+FROM telemetry.device_periods p JOIN sources s USING (source_id)
+LEFT JOIN device_labels l ON l.source_id=p.source_id AND l.device=p.device;
 CREATE OR REPLACE VIEW device_problems AS
-SELECT robot_id, session_id, session, source_id, source_label, device, problem, signal, routine,
+SELECT robot_id, session_id, session, source_id, source_label, device, device_name, problem, signal, routine,
        count(*) AS periods, sum(stop_us - start_us)::BIGINT AS total_us,
        max(stop_us - start_us) AS longest_us, sum(auto_us)::BIGINT AS auto_us,
        sum(teleop_us)::BIGINT AS teleop_us, sum(samples)::BIGINT AS samples,

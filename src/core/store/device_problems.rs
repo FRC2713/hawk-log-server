@@ -482,7 +482,14 @@ fn scan_flags(conn: &Connection, source: &str, writer: &mut Writer) -> Result<us
     Ok(names.len())
 }
 
+/// Fill devices for recordings imported before they were checked, then name them by session.
 pub(super) fn fill_missing(conn: &Connection) -> Result<()> {
+    let sessions = conn
+        .prepare(
+            "SELECT DISTINCT session_id FROM alignments ANTI JOIN telemetry.device_scans USING(source_id)",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<duckdb::Result<Vec<_>>>()?;
     let sources = conn
         .prepare(
             "SELECT source_id FROM source_files ANTI JOIN telemetry.device_scans USING(source_id)",
@@ -491,6 +498,9 @@ pub(super) fn fill_missing(conn: &Connection) -> Result<()> {
         .collect::<duckdb::Result<Vec<_>>>()?;
     for source in sources {
         insert(conn, &source)?;
+    }
+    for session in sessions {
+        device_names::refresh(conn, &session)?;
     }
     Ok(())
 }

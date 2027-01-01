@@ -155,10 +155,10 @@ async fn field_search_returns_usable_ids_and_ranges() {
     );
     let one = find(json!({"session_id":session,"text":"/","limit":1})).await;
     let first = &one["data"]["rows"][0];
-    assert_eq!(first[11], "8", "matches counts every signal");
-    assert_eq!(first[5], 0.0);
-    assert_eq!(first[6], 140.0);
-    assert_eq!(first[8], logs[1][2]);
+    assert_eq!(first[12], "8", "matches counts every signal");
+    assert_eq!(first[6], 0.0);
+    assert_eq!(first[7], 140.0);
+    assert_eq!(first[9], logs[1][2]);
 
     let built = invoke(
         &router,
@@ -177,7 +177,7 @@ async fn field_search_returns_usable_ids_and_ranges() {
 
     let everywhere = find(json!({"robot":logs[1][1],"text":"turret connected"})).await;
     assert_eq!(everywhere["data"]["rows"].as_array().unwrap().len(), 1);
-    assert_eq!(everywhere["data"]["rows"][0][8], logs[2][2], "newest log");
+    assert_eq!(everywhere["data"]["rows"][0][9], logs[2][2], "newest log");
     let both = find(json!({"robot":logs[1][1],"session_id":session,"text":"x"})).await;
     assert_eq!(both["error"]["code"], "invalid_arguments");
 
@@ -198,6 +198,45 @@ async fn field_search_returns_usable_ids_and_ranges() {
     assert_eq!(linked["error"]["code"], "video_not_available");
 }
 
+#[test]
+fn search_finds_a_device_by_its_mechanism() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    db.upload(
+        Upload {
+            robot: "Hawk".into(),
+            team: None,
+            season: None,
+            session: "Q1".into(),
+            filename: "a.hoot".into(),
+        },
+        include_bytes!("../../../tests/fixtures/synthetic-two-double.hoot"),
+    )
+    .unwrap();
+    drop(db);
+    duckdb::Connection::open(dir.path().join("logs.duckdb"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE fields SET name='device_52_velocity';
+             INSERT INTO telemetry.device_names SELECT source_id, 'device_52', 'Turret' FROM fields;
+             -- The same name on another device of the robot must not match.
+             INSERT INTO telemetry.device_names SELECT source_id, 'device_5', 'Hood' FROM fields",
+        )
+        .unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let reader = db.reader().unwrap();
+    let session = reader
+        .query("SELECT session_id, robot_id FROM sources")
+        .unwrap();
+    let id = session.rows[0][0].as_str().unwrap();
+    for (text, found) in [("turret velocity", 1), ("turret current", 0), ("hood", 0)] {
+        let sql = field_query(FieldScope::Session(id), text, 20).unwrap();
+        assert_eq!(reader.query(&sql).unwrap().rows.len(), found, "{text}");
+    }
+    let robots = reader.query(ROBOTS).unwrap();
+    assert_eq!(robots.rows[0][5], "device_5 Hood; device_52 Turret");
+}
+
 #[tokio::test]
 async fn device_problems_shows_what_was_checked() {
     let (_dir, router) = library();
@@ -213,16 +252,16 @@ async fn device_problems_shows_what_was_checked() {
     };
     let (clean, dropout) = (found(0).await, found(1).await);
     assert_eq!(clean.len(), 1, "{clean:?}");
-    assert_eq!(json!([clean[0][0], clean[0][3]]), json!(["checked", "1"]));
+    assert_eq!(json!([clean[0][0], clean[0][4]]), json!(["checked", "1"]));
     assert_eq!(dropout.len(), 2, "{dropout:?}");
-    assert_eq!(dropout[0][15], session[1][1]);
+    assert_eq!(dropout[0][16], session[1][1]);
     let row = &dropout[1];
     assert_eq!(
-        json!([row[0], row[2], row[6], row[8]]),
+        json!([row[0], row[2], row[7], row[9]]),
         json!(["disconnected", "/Turret/Connected", 1.0, 1.0])
     );
     // The log runs half a second behind the video.
-    assert!((row[10].as_f64().unwrap() - 29.5).abs() <= 0.1, "{row}");
+    assert!((row[11].as_f64().unwrap() - 29.5).abs() <= 0.1, "{row}");
     let unknown = invoke(&router, "device_problems", json!({"session_id":"Q1"})).await;
     assert_eq!(unknown["error"]["code"], "not_found");
 }

@@ -1,5 +1,14 @@
 # 7. Robot facts: device names from the logs, plus robot notes
 
+**Status: built on feat/match-analysis**, in `device_names.rs` and `device_names.sql`. Results are in results.md. Changes from the plan:
+
+- A session that can't name a device uses the name from the robot's nearest recording that could. Most sessions can't name every turn motor.
+- One name per device. When a group repeats its leader's readings, the longer name is kept.
+- Steering encoders take the name of the motor they move with.
+- `find_fields` returns `device_name` on each row instead of a separate list of devices.
+- "motor" needs no special handling. "turret motor" finds device_52_motor_voltage.
+- Robot notes have their own table, and are in backups but not in cloud uploads.
+
 ## 1. Problem
 
 Checked on the live server unless marked otherwise.

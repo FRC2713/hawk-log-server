@@ -339,6 +339,22 @@ async fn session_knowledge_requires_matching_previous_text() {
     assert_eq!(search["data"]["rows"][0][2], *id, "{search}");
     let current = invoke(&router, "knowledge_get", json!({"session_id":id})).await;
     assert_eq!(current["data"]["rows"][0][1], "Wheel changed");
+
+    let robot = &sessions["data"]["rows"][0][0];
+    let save = json!({"robot":robot,"expected":"","body":"Wheel radius is 2 in."});
+    let saved = invoke(&router, "knowledge_save", save).await;
+    assert_eq!(saved["data"]["saved"], true, "{saved}");
+    let found = invoke(&router, "knowledge_search", json!({"text":"wheel"})).await;
+    let rows = found["data"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{found}");
+    assert_eq!(json!([rows[0][0], rows[0][2]]), json!([robot, null]));
+    let notes = invoke(&router, "knowledge_get", json!({"robot":robot})).await;
+    assert_eq!(notes["data"]["rows"][0][1], "Wheel radius is 2 in.");
+    let listed = invoke(&router, "list_robots", json!({})).await;
+    assert_eq!(listed["data"]["rows"][0][4], "Wheel radius is 2 in.");
+    let both = json!({"session_id":id,"robot":robot});
+    let unclear = invoke(&router, "knowledge_get", both).await;
+    assert_eq!(unclear["error"]["code"], "invalid_arguments");
 }
 
 #[test]

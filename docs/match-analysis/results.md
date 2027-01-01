@@ -140,4 +140,32 @@ The Q21 and Q48 Hoot logs are not available here. I read their heartbeat gaps fr
 
 **Before and after.** The step 1 fault query needed a follow-up query for each fault to find when it happened. It could not see a silent device, and returned ten rows for every match. The new call gives 0 to 11 unusual rows plus one row per routine fault name, in 1,600 to 4,700 characters.
 
-**Cost.** The first start scanned 52 logs in 32 s, with a server peak of 1,169 MiB including the later queries. Step 2's peak was 394 MiB, so the scan is now the largest part of starting an old library.
+**Cost.** The first start with this build scanned 52 logs in 32 s, with a server peak of 1,169 MiB including the later queries. Step 2's peak was 394 MiB, so the scan is now the largest part of starting an old library.
+
+## Step 3: device names and robot notes
+
+**Names**, against plan 7's table, on the 13 sessions here that have both kinds of log:
+
+| | Result |
+|---|---|
+| Devices named | 23 of 23: 18 motors, 5 encoders |
+| Wrong names | 0, and no device was given two names |
+| Sessions that named each device by themselves | 1 to 13. The turn motors are the weakest, at 1 or 2. |
+| 148 | None. It has no Hoot logs. |
+
+The rule was designed on these same matches, so this checks the code and not whether it suits another team. It needs AdvantageKit logs of Phoenix readings.
+
+**Search.** Before, "turret" found no Hoot signal, "turret motor" found nothing, and no reply linked device_52 to the turret.
+
+| Search | After |
+|---|---|
+| `turret velocity`, E11 | `/Turret/Velocity` first. device_52_velocity is among the 9 results. |
+| `turret motor`, E11 | device_52_motor_voltage first |
+| `hood stator`, Q5 | `/Hood/CurrentStatorAmps` first, device_54_stator_current third |
+| `turret`, E15 (3) | 16 changing WPILog signals first, then device_52, labelled Turret |
+
+`device_problems` shows the same names, so E11's first row reads "device_43, Intake Rollers/Follower".
+
+**Robot notes** have no measure, because nobody has written any. Saving, stale edits and backups are tested, and I saved one in the page with a browser at two widths.
+
+**Cost.** The first start of this library took 38.8 s, against 32 s without names, with a server peak of 1,142 MiB.

@@ -151,9 +151,11 @@ output.error,.error:not(output) {border-radius:6px;padding:8px}
 #robotPicker {align-items:end}
 #robot:disabled {opacity:1;background:#f2f6f5}
 #identity,h1,h2,summary,#cloudAddress {overflow-wrap:anywhere}
-#details {width:min(94%,620px)}
-#annotations p {white-space:pre-wrap;overflow-wrap:anywhere}
-#annotations h2 {margin-top:20px}
+#details,#robotDetails {width:min(94%,620px)}
+#annotations p,#robotNotes {white-space:pre-wrap;overflow-wrap:anywhere}
+#annotations h2,#annotations+.row {margin-top:20px}
+#devices {margin-top:15px}
+#matchProblems {margin-bottom:15px}
 #cloudSummary {font-weight:400;color:var(--dim);margin-left:10px}
 #cloud .row,.scroll {margin-top:15px}
 #secret code {user-select:all}

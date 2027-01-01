@@ -187,6 +187,7 @@ impl App {
             .route("/api/build-query", post(build_query))
             .route("/api/catalog", post(catalog))
             .route("/api/metadata", post(edit))
+            .route("/api/robot-notes", post(robot_notes))
             .route("/api/move-logs", post(move_logs))
             .route("/api/reprocess", post(reprocess))
             .route("/api/push", post(push))
@@ -532,6 +533,22 @@ async fn edit(State(app): State<App>, req: Request) -> Response {
     app.run(req, MAX_METADATA, |db, bytes| {
         let Edit { entry, expected } = parse(bytes)?;
         db.edit(entry, &expected)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RobotNotes {
+    robot_id: String,
+    expected: String,
+    body: String,
+}
+
+async fn robot_notes(State(app): State<App>, req: Request) -> Response {
+    app.run(req, MAX_METADATA, |db, bytes| {
+        let notes: RobotNotes = parse(bytes)?;
+        db.save_robot_notes(&notes.robot_id, &notes.expected, &notes.body)
     })
     .await
 }

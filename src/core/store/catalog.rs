@@ -17,13 +17,25 @@ pub struct Catalog {
     pub revision: i64,
     pub scouting: Vec<serde_json::Value>,
     pub recordings: HashMap<String, Recording>,
+    pub robot_notes: HashMap<String, String>,
+    pub devices: Vec<Device>,
     pub entries: Vec<Entry>,
     pub uploads: Vec<UploadStatus>,
     pub cloud: Option<String>,
 }
 
+/// A CAN device that the logs could name.
+#[derive(Serialize)]
+pub struct Device {
+    robot_id: String,
+    source_label: String,
+    device: String,
+    name: String,
+    recordings: i64,
+}
+
 impl Reader {
-    /// Read all three lists from the same committed snapshot, even during an import or push.
+    /// Read all lists from the same committed snapshot, even during an import or push.
     pub fn catalog(&self, cloud: Option<&Remote>) -> Result<Catalog> {
         let tx = self.conn.unchecked_transaction()?;
         let entries = entries(&tx)?;
@@ -83,7 +95,28 @@ impl Reader {
         let scouting=tx.prepare("SELECT match_key, sha256, exported_at FROM scout_matches ORDER BY match_key")?
             .query_map([],|row|Ok(serde_json::json!({"match_key":row.get::<_,String>(0)?,"sha256":row.get::<_,String>(1)?,"exported_at":row.get::<_,String>(2)?})))?
             .collect::<duckdb::Result<_>>()?;
+        let robot_notes = tx
+            .prepare("SELECT robot_id, body FROM robot_notes")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<duckdb::Result<_>>()?;
+        let devices = tx
+            .prepare(
+                "SELECT robot_id, source_label, device, name, recordings FROM devices
+                 ORDER BY robot_id, source_label, device, last_recorded_us DESC",
+            )?
+            .query_map([], |r| {
+                Ok(Device {
+                    robot_id: r.get(0)?,
+                    source_label: r.get(1)?,
+                    device: r.get(2)?,
+                    name: r.get(3)?,
+                    recordings: r.get(4)?,
+                })
+            })?
+            .collect::<duckdb::Result<_>>()?;
         Ok(Catalog {
+            robot_notes,
+            devices,
             scouting,
             revision: tx.query_row("SELECT revision FROM server_state", [], |r| r.get(0))?,
             recordings,

@@ -40,7 +40,7 @@ const GUIDES: &[(&str, &str, &str)] = &[
     ),
     (
         "knowledge",
-        "Reading and saving session knowledge",
+        "Reading and saving session knowledge and robot notes",
         include_str!("mcp/knowledge.md"),
     ),
 ];
@@ -138,7 +138,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "list_robots",
-            "List robots with their IDs, names, teams and seasons.",
+            "List robots with their IDs, teams, seasons, saved notes and CAN device names.",
             json!({}),
             &[],
         ),
@@ -215,21 +215,21 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "knowledge_search",
-            "Search session knowledge by text, robot or season.",
+            "Search session knowledge and robot notes by text, robot or season.",
             json!({"robot":robot,"text":string("Text to find"),"season":{"type":"integer"}}),
             &[],
         ),
         tool(
             "knowledge_get",
-            "Read one session's current knowledge.",
-            json!({"session_id":session}),
-            &["session_id"],
+            "Read the current knowledge for one session, or the notes for one robot.",
+            json!({"session_id":session,"robot":robot}),
+            &[],
         ),
         tool(
             "knowledge_save",
-            "Replace shared session knowledge when requested. Read the knowledge guide first.",
-            json!({"session_id":session,"expected":string("Exact body returned by knowledge_get"),"body":string("Complete replacement text up to 64 KiB")}),
-            &["session_id", "expected", "body"],
+            "Replace shared session knowledge or robot notes when requested. Read the knowledge guide first.",
+            json!({"session_id":session,"robot":robot,"expected":string("Exact body returned by knowledge_get"),"body":string("Complete replacement text, up to 64 KiB for a session or 4 KiB for a robot")}),
+            &["expected", "body"],
         ),
     ]
 }
@@ -282,10 +282,12 @@ enum Tool {
         season: Option<i32>,
     },
     KnowledgeGet {
-        session_id: String,
+        session_id: Option<String>,
+        robot: Option<String>,
     },
     KnowledgeSave {
-        session_id: String,
+        session_id: Option<String>,
+        robot: Option<String>,
         expected: String,
         body: String,
     },
@@ -399,6 +401,16 @@ async fn check_session(app: &App, session: &str) -> Result<()> {
     Ok(())
 }
 
+/// Each robot with the latest name of every device that the logs could name.
+const ROBOTS: &str = "
+SELECT robot_id, robot, team, season, coalesce(body, '') AS notes, devices
+FROM robots LEFT JOIN robot_notes USING (robot_id) LEFT JOIN (
+    SELECT robot_id, string_agg(device || ' ' || name, '; ' ORDER BY device) AS devices
+    FROM (SELECT robot_id, device, arg_max(name, coalesce(last_recorded_us, 0)) AS name
+          FROM devices GROUP BY robot_id, source_label, device)
+    GROUP BY robot_id
+) USING (robot_id) ORDER BY robot, season, robot_id";
+
 /// Recordings that were checked, then problems with the most enabled time first, then faults
 /// that happen in every match, grouped by name.
 const DEVICE_PROBLEMS: &str = "
@@ -407,22 +419,22 @@ WITH found AS (
     FROM device_problems p JOIN sources s USING (source_id) WHERE p.session_id={session}
 ), listed AS (
     SELECT 0 AS part, 'checked' AS problem, s.source_label, s.source_id, NULL AS device,
-           d.devices, NULL AS signal, NULL AS periods, NULL AS total_us, NULL AS longest_us,
+           NULL AS device_name, d.devices, NULL AS signal, NULL AS periods, NULL AS total_us, NULL AS longest_us,
            NULL AS enabled_us, NULL AS samples, s.start_us AS first_us, s.end_us AS last_us,
            NULL AS first_match_s, NULL AS returned, NULL AS restarted
     FROM sources s LEFT JOIN telemetry.device_scans d USING (source_id) WHERE s.session_id={session}
     UNION ALL
-    SELECT 1, problem, source_label, source_id, coalesce(device, 'all'), NULL, signal, periods,
+    SELECT 1, problem, source_label, source_id, coalesce(device, 'all'), device_name, NULL, signal, periods,
            total_us, longest_us, auto_us + teleop_us, samples, first_us, last_us, first_match_s,
            returned, restarted
     FROM found WHERE NOT routine
     UNION ALL
-    SELECT 2, 'routine', source_label, source_id, NULL, count(DISTINCT device),
+    SELECT 2, 'routine', source_label, source_id, NULL, NULL, count(DISTINCT device),
            regexp_extract(signal, '_fault_(.*)$', 1) AS fault, sum(periods), NULL, NULL, NULL,
            sum(samples), min(first_us), max(last_us), min(first_match_s), NULL, NULL
     FROM found WHERE routine GROUP BY source_label, source_id, fault
 )
-SELECT problem, source_label, device, devices, signal, periods, round(total_us / 1e6, 2) AS total_s,
+SELECT problem, source_label, device, device_name, devices, signal, periods, round(total_us / 1e6, 2) AS total_s,
        round(longest_us / 1e6, 2) AS longest_s, round(enabled_us / 1e6, 2) AS enabled_s, samples,
        first_match_s, first_us, last_us, returned, restarted, source_id
 FROM listed
@@ -505,21 +517,40 @@ fn field_query(scope: FieldScope, text: &str, limit: usize) -> Result<String> {
     };
     Ok(format!(
         r"WITH candidates AS (
-            SELECT x.*, s.recorded_us, lower(name) AS folded,
-                   lower(regexp_replace(name, '([a-z])([A-Z])', '\1 \2', 'g')) AS tokens
+            SELECT x.*, s.recorded_us, l.name AS device_name, lower(concat_ws(' ', x.name, l.name)) AS folded,
+                   lower(regexp_replace(concat_ws(' ', x.name, l.name), '([a-z])([A-Z])', '\1 \2', 'g')) AS tokens
             FROM signal_summaries x JOIN sources s USING(source_id)
+            LEFT JOIN device_labels l ON l.source_id=x.source_id
+              AND l.device=regexp_extract(x.name, '^[a-z0-9]+_\d+')
             WHERE x.{scope}
           ), found AS (
             SELECT * FROM candidates WHERE {} {newest}
           )
-          SELECT field_id, name, declared_type, unit, sample_count, min_value, max_value,
+          SELECT field_id, name, device_name, declared_type, unit, sample_count, min_value, max_value,
                  mean_value, source_id, source_label, session, count(*) OVER () AS matches
           FROM found
           ORDER BY {order}CASE WHEN min_value < max_value THEN 0
                                WHEN finite_count = 0 AND sample_count > 1 THEN 1 ELSE 2 END,
-                   name, source_label, source_id LIMIT {limit}",
+                   device_name NULLS FIRST, name, source_label, source_id LIMIT {limit}",
         filters.join(" AND ")
     ))
+}
+
+/// What a piece of saved text describes.
+enum Owner {
+    Session(String),
+    Robot(String),
+}
+
+fn one_owner(session: Option<String>, robot: Option<String>) -> Result<Owner> {
+    match (session, robot) {
+        (Some(id), None) => Ok(Owner::Session(id)),
+        (None, Some(id)) => Ok(Owner::Robot(id)),
+        _ => Err(Error::new(
+            "invalid_arguments",
+            "Use session_id for a session's knowledge, or robot for robot notes.",
+        )),
+    }
 }
 
 async fn run(app: &App, tool: Tool) -> Result<Value> {
@@ -558,10 +589,7 @@ async fn run(app: &App, tool: Tool) -> Result<Value> {
                 )
             });
         }
-        Tool::ListRobots {} => {
-            "SELECT robot_id, robot, team, season FROM robots ORDER BY robot, season, robot_id"
-                .into()
-        }
+        Tool::ListRobots {} => ROBOTS.into(),
         Tool::Discover { session_id } => {
             check_session(app, &session_id).await?;
             format!(
@@ -640,24 +668,39 @@ async fn run(app: &App, tool: Tool) -> Result<Value> {
                 .unwrap_or_else(|| "true".into());
             format!(
                 "SELECT robot_id, season, session_id, session, body
-                 FROM knowledge JOIN sessions USING(session_id) JOIN robots USING(robot_id)
+                 FROM (SELECT robot_id, session_id, session, body
+                       FROM knowledge JOIN sessions USING(session_id)
+                       UNION ALL SELECT robot_id, NULL, NULL, body FROM robot_notes)
+                 JOIN robots USING(robot_id)
                  WHERE {} AND {season} AND body<>'' AND contains(lower(body),lower({}))
-                 ORDER BY session,session_id",
+                 ORDER BY session NULLS FIRST, session_id",
                 scope(robot.as_deref()),
                 literal(text.as_deref().unwrap_or_default())
             )
         }
-        Tool::KnowledgeGet { session_id } => format!(
-            "SELECT session_id, body FROM knowledge WHERE session_id={}",
-            literal(&session_id)
-        ),
+        Tool::KnowledgeGet { session_id, robot } => match one_owner(session_id, robot)? {
+            Owner::Session(id) => format!(
+                "SELECT session_id, body FROM knowledge WHERE session_id={}",
+                literal(&id)
+            ),
+            Owner::Robot(id) => format!(
+                "SELECT robot_id, coalesce(body, '') AS body
+                 FROM robots LEFT JOIN robot_notes USING (robot_id) WHERE robot_id={}",
+                literal(&id)
+            ),
+        },
         Tool::KnowledgeSave {
             session_id,
+            robot,
             expected,
             body,
         } => {
-            app.write(move |db| db.save_knowledge(&session_id, &expected, body))
-                .await?;
+            let owner = one_owner(session_id, robot)?;
+            app.write(move |db| match owner {
+                Owner::Session(id) => db.save_knowledge(&id, &expected, body),
+                Owner::Robot(id) => db.save_robot_notes(&id, &expected, &body),
+            })
+            .await?;
             return Ok(json!({"saved":true}));
         }
     };

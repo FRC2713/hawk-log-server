@@ -18,6 +18,7 @@ mod batches;
 mod catalog;
 mod clocks;
 mod correlation;
+mod device_names;
 mod device_problems;
 mod event;
 mod knowledge;
@@ -510,6 +511,7 @@ impl Store {
             "DELETE FROM telemetry.field_stats WHERE source_id=?",
             "DELETE FROM telemetry.device_periods WHERE source_id=?",
             "DELETE FROM telemetry.device_scans WHERE source_id=?",
+            "DELETE FROM telemetry.device_names WHERE source_id=?",
             "DELETE FROM fields WHERE source_id=?",
             "DELETE FROM import_diagnostics WHERE source_id=?",
         ] {
@@ -614,6 +616,12 @@ fn finish_decode(tx: &Connection, source_id: &str, entry: &Entry, stats: &Stats)
     summaries::insert(tx, source_id)?;
     match_link::recompute_source(tx, source_id)?;
     device_problems::insert(tx, source_id)?;
+    let session: String = tx.query_row(
+        "SELECT session_id FROM alignments WHERE source_id=?",
+        [source_id],
+        |r| r.get(0),
+    )?;
+    device_names::refresh(tx, &session)?;
     tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
     Ok(())
 }

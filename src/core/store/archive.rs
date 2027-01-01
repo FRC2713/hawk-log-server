@@ -11,6 +11,8 @@ struct Manifest {
     entries: Vec<Entry>,
     #[serde(default)]
     scouting: Vec<String>,
+    /// Robot ID and text.
+    robot_notes: Vec<(String, String)>,
 }
 
 pub(super) fn read_original(originals: &Path, entry: &Entry) -> Result<Vec<u8>> {
@@ -76,14 +78,20 @@ impl Store {
                     save_original(&originals, &path, text.as_bytes())?;
                 }
             }
+            let robot_notes = self
+                .conn
+                .prepare("SELECT robot_id, body FROM robot_notes WHERE body<>'' ORDER BY robot_id")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<duckdb::Result<_>>()?;
             let file = File::create_new(dir.join("manifest.json"))?;
             let count = entries.len();
             serde_json::to_writer(
                 &file,
                 &Manifest {
-                    version: 3,
+                    version: 4,
                     entries,
                     scouting,
+                    robot_notes,
                 },
             )
             .map_err(|e| Error::new("backup", e))?;
@@ -105,7 +113,7 @@ impl Store {
         let file = File::open(backup.join("manifest.json"))?;
         let manifest: Manifest = serde_json::from_reader(BufReader::new(file))
             .map_err(|e| Error::new("invalid_backup", e))?;
-        if manifest.version != 3 {
+        if manifest.version != 4 {
             return Err(Error::new("invalid_backup", "Unsupported backup version."));
         }
         publish(target, |dir| {
@@ -140,6 +148,9 @@ impl Store {
                         "The manifest lists a file twice.",
                     ));
                 }
+            }
+            for (robot, body) in manifest.robot_notes {
+                db.save_robot_notes(&robot, "", &body)?;
             }
             Ok(count)
         })

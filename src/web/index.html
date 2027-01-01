@@ -164,7 +164,22 @@
     <p id="sessionInfo"></p>
     <div class="card" id="recordings"></div>
     <div id="annotations"></div>
+    <div class="row"><h2>Robot notes</h2><button id="editRobot">Edit robot notes</button></div>
+    <p id="robotNotes"></p>
+    <details id="devices">
+      <summary>Devices</summary>
+      <div class="card scroll" id="deviceRows"></div>
+    </details>
   </section>
+  <dialog id="robotDetails" aria-labelledby="robotTitle">
+    <form id="robotForm" class="stack">
+      <h2 id="robotTitle">Edit robot notes</h2>
+      <p id="robotScope"></p>
+      <label>Robot notes<textarea rows="5" id="robotText" maxlength="4096"></textarea></label>
+      <output id="robotSaved"></output>
+      <div class="tools"><button class="flat" type="button" data-close>Cancel</button><button class="primary">Save changes</button></div>
+    </form>
+  </dialog>
   <dialog id="details" aria-labelledby="editTitle">
     <form id="metadata" class="stack">
       <h2 id="editTitle">Edit session</h2>

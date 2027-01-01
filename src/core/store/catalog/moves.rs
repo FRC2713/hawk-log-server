@@ -2,7 +2,7 @@
 //! changes which clocks can be used as references for the remaining recordings.
 use super::{Metadata, conflict, ensure_session, invalid, session_metadata};
 use crate::core::store::{
-    Connection, Result, Store, alignment, event, file_id, match_link, session,
+    Connection, Result, Store, alignment, device_names, event, file_id, match_link, session,
 };
 use duckdb::params;
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,8 @@ impl Group {
             alignment::recompute(tx, &first)?;
             event::refresh(tx, Some(&first))?;
             match_link::recompute_source(tx, &file_id(remaining))?;
+            device_names::refresh(tx, &self.from)?;
+            device_names::refresh(tx, &self.session_id)?;
         } else {
             let old = session_metadata(tx, &self.from)?
                 .ok_or_else(|| conflict("Session not found. Refresh the library and try again."))?;
