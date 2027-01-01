@@ -184,6 +184,12 @@ fn tools() -> Vec<Value> {
             &["text"],
         ),
         tool(
+            "device_problems",
+            "List devices that stopped reporting and faults that were active in one session. Use it when a mechanism misbehaves, before explaining why.",
+            json!({"session_id":session}),
+            &["session_id"],
+        ),
+        tool(
             "build_query",
             "Generate editable SQL for fields from one log. Opt in to compare aligned logs in one session. Use field IDs from find_fields. Run the returned SQL with query.",
             json!({
@@ -258,6 +264,9 @@ enum Tool {
         robot: Option<String>,
         text: String,
         limit: Option<usize>,
+    },
+    DeviceProblems {
+        session_id: String,
     },
     BuildQuery(QuerySelection),
     Query {
@@ -389,6 +398,37 @@ async fn check_session(app: &App, session: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Recordings that were checked, then problems with the most enabled time first, then faults
+/// that happen in every match, grouped by name.
+const DEVICE_PROBLEMS: &str = "
+WITH found AS (
+    SELECT p.*, round((first_us - s.match_start_us) * s.match_rate / 1e6, 1) AS first_match_s
+    FROM device_problems p JOIN sources s USING (source_id) WHERE p.session_id={session}
+), listed AS (
+    SELECT 0 AS part, 'checked' AS problem, s.source_label, s.source_id, NULL AS device,
+           d.devices, NULL AS signal, NULL AS periods, NULL AS total_us, NULL AS longest_us,
+           NULL AS enabled_us, NULL AS samples, s.start_us AS first_us, s.end_us AS last_us,
+           NULL AS first_match_s, NULL AS returned, NULL AS restarted
+    FROM sources s LEFT JOIN telemetry.device_scans d USING (source_id) WHERE s.session_id={session}
+    UNION ALL
+    SELECT 1, problem, source_label, source_id, coalesce(device, 'all'), NULL, signal, periods,
+           total_us, longest_us, auto_us + teleop_us, samples, first_us, last_us, first_match_s,
+           returned, restarted
+    FROM found WHERE NOT routine
+    UNION ALL
+    SELECT 2, 'routine', source_label, source_id, NULL, count(DISTINCT device),
+           regexp_extract(signal, '_fault_(.*)$', 1) AS fault, sum(periods), NULL, NULL, NULL,
+           sum(samples), min(first_us), max(last_us), min(first_match_s), NULL, NULL
+    FROM found WHERE routine GROUP BY source_label, source_id, fault
+)
+SELECT problem, source_label, device, devices, signal, periods, round(total_us / 1e6, 2) AS total_s,
+       round(longest_us / 1e6, 2) AS longest_s, round(enabled_us / 1e6, 2) AS enabled_s, samples,
+       first_match_s, first_us, last_us, returned, restarted, source_id
+FROM listed
+ORDER BY part, CASE WHEN enabled_us > 0 THEN 0 ELSE 1 END,
+         greatest(enabled_us, CASE WHEN samples > 0 THEN 1000000 * samples / 4 END) DESC NULLS LAST,
+         samples DESC NULLS LAST, source_label, device, signal";
 
 /// Words that teams use for the same thing. A query word matches any word in its group.
 const SYNONYMS: &[&[&str]] = &[
@@ -563,6 +603,10 @@ async fn run(app: &App, tool: Tool) -> Result<Value> {
                 }
             };
             field_query(scope, &text, limit.unwrap_or(20))?
+        }
+        Tool::DeviceProblems { session_id } => {
+            check_session(app, &session_id).await?;
+            DEVICE_PROBLEMS.replace("{session}", &literal(&session_id))
         }
         Tool::BuildQuery(selection) => {
             let built = app

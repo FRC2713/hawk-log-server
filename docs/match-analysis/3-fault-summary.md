@@ -1,5 +1,13 @@
 # Plan 3: device problems in one small result
 
+**Status: built on feat/match-analysis**, in `device_problems.rs`. Results are in results.md. Changes from the plan:
+
+- Enabled time is stored as auto and teleop time. The modes text was dropped.
+- A sticky fault is left out when its live fault was also seen, so one event gives one row.
+- A device whose supply voltage has no steady rate is skipped.
+- Hard limits count as routine, with the soft limits.
+- The guide calls the tool, so the sticky fault stopgap was not added to the recipes.
+
 Goal: one call that shows when each device stopped reporting and when each fault was really active, separate from sticky faults.
 
 Times are seconds after auto enable unless noted. All live checks used the read-only tools on the older live build. No query I ran failed.

@@ -33,7 +33,8 @@ pub struct Play {
     /// Seconds after auto start when auto was disabled. The robot was never enabled without it.
     pub auto_end: Option<f64>,
     pub build: &'static str,
-    pub fault: bool,
+    /// The turret's connection flag is false for a second in teleop.
+    pub dropout: bool,
     pub timer: bool,
     pub clock: bool,
     /// Extra delay of the log's speed.
@@ -48,7 +49,7 @@ impl Default for Play {
             late_s: 1,
             auto_end: Some(20.0),
             build: "aaa",
-            fault: false,
+            dropout: false,
             timer: true,
             clock: true,
             speed_late_s: 0.0,
@@ -91,8 +92,8 @@ pub fn write_log(path: &Path, play: &Play) {
         }
         let speed = speed(t - lag - play.speed_late_s);
         rows.push((time, 4, speed.to_le_bytes().to_vec()));
-        let fault = f64::from(play.fault && (30.0..31.0).contains(&t));
-        rows.push((time, 6, fault.to_le_bytes().to_vec()));
+        let connected = !(play.dropout && (30.0..31.0).contains(&t));
+        rows.push((time, 6, vec![u8::from(connected)]));
     }
     if play.timer {
         for t in 0..SECONDS {
@@ -115,7 +116,7 @@ pub fn write_log(path: &Path, play: &Play) {
             ("/SystemStats/EpochTimeMicros", "int64"),
             ("/RealOutputs/Drive/MeasuredLinearSpeed", "double"),
             ("/RealMetadata/GitSHA", "string"),
-            ("/Turret/BootFault", "double"),
+            ("/Turret/Connected", "boolean"),
             ("/RealOutputs/Odometry/Robot", "struct:Pose2d"),
             ("/DriverStation/MatchTime", "double"),
         ],

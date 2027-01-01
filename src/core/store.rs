@@ -18,6 +18,7 @@ mod batches;
 mod catalog;
 mod clocks;
 mod correlation;
+mod device_problems;
 mod event;
 mod knowledge;
 mod match_link;
@@ -287,6 +288,7 @@ impl Store {
         event::refresh(&tx, None)?;
         scouting::fill_clocks(&tx)?;
         match_link::fill_missing(&tx)?;
+        device_problems::fill_missing(&tx)?;
         tx.commit()?;
         // Leave a valid, reopenable store if an optional extension is missing.
         if let Some(options) = quack {
@@ -506,6 +508,8 @@ impl Store {
         for sql in [
             "DELETE FROM telemetry.samples WHERE source_id=?",
             "DELETE FROM telemetry.field_stats WHERE source_id=?",
+            "DELETE FROM telemetry.device_periods WHERE source_id=?",
+            "DELETE FROM telemetry.device_scans WHERE source_id=?",
             "DELETE FROM fields WHERE source_id=?",
             "DELETE FROM import_diagnostics WHERE source_id=?",
         ] {
@@ -609,6 +613,7 @@ fn finish_decode(tx: &Connection, source_id: &str, entry: &Entry, stats: &Stats)
     alignment::recompute(tx, source_id)?;
     summaries::insert(tx, source_id)?;
     match_link::recompute_source(tx, source_id)?;
+    device_problems::insert(tx, source_id)?;
     tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
     Ok(())
 }

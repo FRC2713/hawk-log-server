@@ -56,18 +56,14 @@ To look at a moment, use get_match_frames.
 
 ## 4. Check faults, builds and earlier matches
 
-```sql
-SELECT name, count(*) AS recordings,
-       any_value(source_id) FILTER (session_id='SESSION_ID') AS source_id,
-       any_value(field_id) FILTER (session_id='SESSION_ID') AS field_id
-FROM signal_summaries
-WHERE robot_id='ROBOT_ID' AND event_code='EVENT_CODE'
-  AND contains(lower(name), 'fault') AND NOT contains(lower(name), 'sticky') AND max_value > 0
-GROUP BY name HAVING bool_or(session_id='SESSION_ID')
-ORDER BY recordings, name LIMIT 10
-```
+Call device_problems with the session ID. It lists devices that stopped reporting and faults that were active, most enabled time first.
 
-Faults seen in few recordings come first. Use the recipes to find when each changed and whether the device went silent. Then compare builds, and the range of any signal you plan to blame:
+- `silent` means the device sent nothing. Lost power, wiring and the CAN bus can all cause it. `restarted` supports a loss of power. Without it the cause is unknown.
+- `all` means every device on that bus stopped together, so don't blame one of them.
+- A mechanism can stop for reasons that no fault shows. An empty list doesn't clear a device.
+- If Hoot logs are missing, motors and encoders were not checked.
+
+Then compare builds, and the range of any signal you plan to blame:
 
 ```sql
 SELECT session, name, max(value_varchar) AS value FROM records

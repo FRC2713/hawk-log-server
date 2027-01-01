@@ -145,7 +145,7 @@ async fn transport_requires_auth_and_exposes_guides() {
     assert_eq!(init["serverInfo"]["title"], "Hawk Log Server");
     let listed = rpc(&router, "tools/list", json!({})).await;
     let tools = listed["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 15);
     assert!(tools.iter().any(|t| t["name"] == "pull_match_video"));
     assert!(tools.iter().any(|t| t["name"] == "get_match_frames"));
     for t in tools {

@@ -11,7 +11,7 @@ fn library() -> (tempfile::TempDir, Router) {
         ("Final 2 (2)", "22-00-00", 1, Some(11.0), "bbb", true),
         ("Final 2 (3)", "22-30-00", 1800, None, "bbb", false),
     ];
-    for (session, time, late_s, auto_end, build, fault) in plays {
+    for (session, time, late_s, auto_end, build, dropout) in plays {
         let path = dir.path().join("log.wpilog");
         write_log(
             &path,
@@ -19,7 +19,7 @@ fn library() -> (tempfile::TempDir, Router) {
                 late_s,
                 auto_end,
                 build,
-                fault,
+                dropout,
                 ..Play::default()
             },
         );
@@ -85,7 +85,7 @@ async fn every_match_guide_query_finds_the_known_answer() {
                 .replace("SIGNAL_NAME", "/RealOutputs/Drive/MeasuredLinearSpeed")
         })
         .collect();
-    assert_eq!(queries.len(), 6);
+    assert_eq!(queries.len(), 5);
 
     let recordings = rows(&router, &queries[0]).await;
     assert_eq!(recordings[0][0], "Final 2 (3)", "newest first");
@@ -116,14 +116,10 @@ async fn every_match_guide_query_finds_the_known_answer() {
         .sum();
     assert_eq!(shots, 3);
 
-    let faults = rows(&router, &queries[3]).await;
-    assert_eq!(faults[0][0], "/Turret/BootFault");
-    assert_eq!(faults[0][1], "1");
-    assert_eq!(faults[0][2], replay);
-    let builds = rows(&router, &queries[4]).await;
+    let builds = rows(&router, &queries[3]).await;
     assert_eq!(builds[0][2], "aaa");
     assert_eq!(builds[1][2], "bbb");
-    assert_eq!(rows(&router, &queries[5]).await.len(), 3);
+    assert_eq!(rows(&router, &queries[4]).await.len(), 3);
 }
 
 #[tokio::test]
@@ -150,9 +146,9 @@ async fn field_search_returns_usable_ids_and_ranges() {
             "/DriverStation/MatchTime",
             "/RealOutputs/Drive/MeasuredLinearSpeed",
             "/SystemStats/EpochTimeMicros",
-            "/Turret/BootFault",
             "/DriverStation/Autonomous",
             "/DriverStation/Enabled",
+            "/Turret/Connected",
             "/RealMetadata/GitSHA",
             "/RealOutputs/Odometry/Robot",
         ]
@@ -179,7 +175,7 @@ async fn field_search_returns_usable_ids_and_ranges() {
     assert!((-200_000..700_000).contains(&start), "{start}");
     assert_eq!(timer[0][1], 20.0);
 
-    let everywhere = find(json!({"robot":logs[1][1],"text":"BootFault"})).await;
+    let everywhere = find(json!({"robot":logs[1][1],"text":"turret connected"})).await;
     assert_eq!(everywhere["data"]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(everywhere["data"]["rows"][0][8], logs[2][2], "newest log");
     let both = find(json!({"robot":logs[1][1],"session_id":session,"text":"x"})).await;
@@ -200,6 +196,35 @@ async fn field_search_returns_usable_ids_and_ranges() {
     )
     .await;
     assert_eq!(linked["error"]["code"], "video_not_available");
+}
+
+#[tokio::test]
+async fn device_problems_shows_what_was_checked() {
+    let (_dir, router) = library();
+    let session = rows(
+        &router,
+        "SELECT session_id, source_id FROM sources ORDER BY filename",
+    )
+    .await;
+    let found = async |i: usize| {
+        let args = json!({"session_id":session[i][0]});
+        let reply = invoke(&router, "device_problems", args).await;
+        reply["data"]["rows"].as_array().unwrap().clone()
+    };
+    let (clean, dropout) = (found(0).await, found(1).await);
+    assert_eq!(clean.len(), 1, "{clean:?}");
+    assert_eq!(json!([clean[0][0], clean[0][3]]), json!(["checked", "1"]));
+    assert_eq!(dropout.len(), 2, "{dropout:?}");
+    assert_eq!(dropout[0][15], session[1][1]);
+    let row = &dropout[1];
+    assert_eq!(
+        json!([row[0], row[2], row[6], row[8]]),
+        json!(["disconnected", "/Turret/Connected", 1.0, 1.0])
+    );
+    // The log runs half a second behind the video.
+    assert!((row[10].as_f64().unwrap() - 29.5).abs() <= 0.1, "{row}");
+    let unknown = invoke(&router, "device_problems", json!({"session_id":"Q1"})).await;
+    assert_eq!(unknown["error"]["code"], "not_found");
 }
 
 #[tokio::test]

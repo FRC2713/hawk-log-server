@@ -165,6 +165,37 @@ FROM telemetry.field_stats t
 JOIN fields f USING (source_id, field_id)
 JOIN sources s ON t.source_id = s.source_id;
 
+-- When devices stopped reporting and when their faults were active. A scan row
+-- without periods means the recording was checked and nothing was found.
+CREATE TABLE IF NOT EXISTS telemetry.device_scans (
+    source_id VARCHAR PRIMARY KEY, devices BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telemetry.device_periods (
+    source_id VARCHAR NOT NULL,
+    device VARCHAR,            -- null means the whole bus or robot
+    problem VARCHAR NOT NULL,  -- silent, log_gap, fault, latched, disconnected or brownout
+    signal VARCHAR NOT NULL,
+    start_us BIGINT NOT NULL, stop_us BIGINT NOT NULL,
+    samples BIGINT, auto_us BIGINT NOT NULL, teleop_us BIGINT NOT NULL,
+    returned BOOLEAN NOT NULL, restarted BOOLEAN NOT NULL
+);
+CREATE OR REPLACE VIEW device_periods AS
+SELECT s.robot_id, s.session_id, s.session, s.source_label, p.*,
+       p.start_us + s.offset_us AS session_start_us, p.stop_us + s.offset_us AS session_stop_us,
+       -- Current and soft limits, and brownouts of a motor's bridge, happen in every match.
+       regexp_matches(p.signal, '_(stator_curr_limit|supply_curr_limit|bridge_brownout|'
+           || 'forward_soft_limit|reverse_soft_limit|forward_hard_limit|reverse_hard_limit|'
+           || 'static_brake_disabled)$') AS routine
+FROM telemetry.device_periods p JOIN sources s USING (source_id);
+CREATE OR REPLACE VIEW device_problems AS
+SELECT robot_id, session_id, session, source_id, source_label, device, problem, signal, routine,
+       count(*) AS periods, sum(stop_us - start_us)::BIGINT AS total_us,
+       max(stop_us - start_us) AS longest_us, sum(auto_us)::BIGINT AS auto_us,
+       sum(teleop_us)::BIGINT AS teleop_us, sum(samples)::BIGINT AS samples,
+       min(start_us) AS first_us, max(stop_us) AS last_us,
+       bool_and(returned) AS returned, bool_or(restarted) AS restarted
+FROM device_periods GROUP BY ALL;
+
 -- Names join each compact dictionary before its samples. Joined afterward,
 -- a filter on several names can make DuckDB hash the whole recording.
 CREATE OR REPLACE VIEW telemetry.named_samples AS

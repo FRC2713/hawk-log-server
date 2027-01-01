@@ -116,3 +116,28 @@ Plan 5's thresholds came from these same matches, so this shows that the code re
 | After, limit 20 (kept) | 8 | 18,900 | 8 |
 
 Half the calls, but 70% more text. The old search already ranked these signals well. What improved is that the reply holds the field ID that build_query needs. It does not make faults easy to find: "fault" matches 1,070 signals in E15 (3), and the turret's boot fault is number 59.
+
+## Step 3: device problems
+
+**Known cases**, in the order the plan asks for: the ones that did not shape the rules first. Rank is the row's place among the unusual rows that `device_problems` returns for the session.
+
+| Match | Case | Rank | Result |
+|---|---|---|---|
+| Q48 | 42 and 43 stop, CANdle continues | not ranked | Both "not seen again", 180 s. The shared gap is given to the bus. |
+| Q21 | 42 drops out repeatedly | not ranked | 80 silences, none for 43. The shared gap is given to the bus. |
+| E11 | 43 drops out, then is gone | 1 of 3 | 3 silences, 138.8 s of it enabled |
+| E3 | 43 drops out five times | 1 of 2 | 5 silences, 4.01 s |
+| E13 | 20 drops out, then is gone | 1 of 11 | 3 silences, restarted |
+| E14, E14 (2) | 52 restarts | 2 of 6, 1 of 3 | 1.68 s and 12.1 s enabled |
+| E8 | whole CANivore bus drops out | 1 of 2 | 76 silences, no device blamed |
+| E15 (3) | 52 is silent, then restarts | 1 of 4 | 78.41 s, 65.02 s enabled, restarted. Its boot fault is 2nd. |
+
+The Q21 and Q48 Hoot logs are not available here. I read their heartbeat gaps from the live server and ran the same rule on them, for the three devices on that bus.
+
+**Something new:** Q17, which the plan did not list, has 28 silences of device 42 with 22.6 s enabled. The raw samples confirm them, and 43 and the CANdle on the same bus have none. Q12 has three short ones.
+
+**False alarms.** No full match here turned out to be free of dropouts, so there is no clean control for 2713. The three 148 matches have no Hoot logs and show only cameras connecting before the match. E14 (3) and E15 (2), which were never enabled, have no unusual rows. E15, also never enabled, lists 42 and 43 for silences of just over 250 ms, which is the noisiest result.
+
+**Before and after.** The step 1 fault query needed a follow-up query for each fault to find when it happened. It could not see a silent device, and returned ten rows for every match. The new call gives 0 to 11 unusual rows plus one row per routine fault name, in 1,600 to 4,700 characters.
+
+**Cost.** The first start scanned 52 logs in 32 s, with a server peak of 1,169 MiB including the later queries. Step 2's peak was 394 MiB, so the scan is now the largest part of starting an old library.
