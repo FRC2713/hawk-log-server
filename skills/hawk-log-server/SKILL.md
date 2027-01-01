@@ -9,7 +9,7 @@ For scouting and video, read the scouting guide with read_guide and use catalog 
 
 For a question about a match, read the match guide with read_guide and follow its order.
 
-1. When a mechanism misbehaves, call device_problems for the session first. It shows devices that stopped reporting and active faults.
+1. When a mechanism misbehaves, call device_problems for the session first. It shows devices that stopped reporting and active faults. Then call compare_session for what changed since earlier matches.
 2. For other robot log questions, start with list_robots and search_sessions. Confirm the robot, season and match if more than one fits. Use discover for its recordings and find_fields for field IDs, types, units and ranges.
 3. Read the query and recipes guides with read_guide. Start with build_query on one recording and a few related fields. Inspect the generated SQL before running query. Keep source_time_us for one recording. Use session_time_us across recordings only after checking offset_us, residual_us and alignment_warning in sources.
 4. Check raw records around gaps. A carried value can predate the timestamp in a generated row. Missing samples differ from zeros. Check complete, limit_reason and snapshot_id before making comparisons.

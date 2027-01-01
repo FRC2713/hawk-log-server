@@ -1,5 +1,13 @@
 # Plan 8: compare a recording with earlier matches
 
+**Status: a simpler version was built on feat/match-analysis**, as `compare_session` in `src/mcp/compare.sql`. Results are in results.md. Changes from the plan:
+
+- The score below was not used. On recordings that did not shape it, it gave 10 to 73 flags.
+- Travel is reported only for positions that had a steady range in at least 3 earlier recordings.
+- It takes a session and compares each of its recordings, like `device_problems`.
+- Live faults are left to `device_problems`.
+- Enabled periods decide whether a WPILog was powered. Motor voltage does it for Hoot logs.
+
 **Recommendation: build it, as one read-only MCP tool over the existing `signal_summaries`.** With changes split by kind and each one scored against how much the earlier logs differ from one another, the turret is the top device in E15 (3) in both the CANivore log and the WPILog. No unrelated signal ranks above it. Most ordinary matches produce 0 to 8 range flags out of about 1,800 (CANivore) or 410 (WPILog) numeric signals. One plain "biggest change" ranking does poorly: the turret limit lands at 42.
 
 ## 1. Problem and evidence

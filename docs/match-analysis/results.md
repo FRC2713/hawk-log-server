@@ -169,3 +169,41 @@ The rule was designed on these same matches, so this checks the code and not whe
 **Robot notes** have no measure, because nobody has written any. Saving, stale edits and backups are tested, and I saved one in the page with a browser at two widths.
 
 **Cost.** The first start of this library took 38.8 s, against 32 s without names, with a server peak of 1,142 MiB.
+
+## Step 3: compare_recording
+
+Plan 8's scoring was chosen after seeing E15 (3), and that was its only known case. So before running it here I chose these measures:
+
+1. **Noise:** range flags on each recording with at least 3 earlier powered ones.
+2. **Known changes outside E15:** the turret motor's over-temperature in E14, device 20's faults in E13, and the turret cruise velocity setting in E14 (2).
+3. **Simulated faults:** in every such 2713 recording except E15 (3), cut the travel of the hood, intake extension and turret to half, one at a time. Count how often the changed signal is flagged and where it ranks.
+
+It stays only if most simulated cuts are flagged near the top, and ordinary recordings give under about 10 flags.
+
+**The plan's version failed and was not built.** Three rules were run through SQL on the same recordings:
+
+| Rule | Simulated cuts flagged | Where they ranked | Flags on ordinary CANivore logs |
+|---|---|---|---|
+| Plan 8's score over every signal | 18 of 18 | 1st to 13th | 10 to 73 |
+| The same score, motor and encoder readings only, one row per device | 17 of 18 | 1st to 5th | 0 to 11 |
+| Steady travel: a position whose earlier ranges agree within 25%, now under 80% or over 125% of them | 18 of 18 | always 1st | 0 or 1 |
+
+Plan 8 measured 0 to 8 flags with at least 7 earlier logs. Here E14 had 26 with 7, and recordings with fewer were worse.
+
+**What was built:** `compare_session`, which uses the steady travel rule on positions in both log types, plus changed tuning values and builds.
+
+| | Result |
+|---|---|
+| Ordinary 2713 matches with a travel row | 4 of 8, one row each: two wheels, one encoder, one intake setpoint |
+| 148 matches with a travel row | 1 of 9: Q42 (2), which a restart cut short |
+| E14 (2)'s turret cruise velocity | Listed. It and acceleration are the only two settings. |
+| Other sessions with changed settings | Q12 with 1 and E3 with 8. All are tuning values. |
+| E14's over-temperature, E13's device 20 | Not here. `device_problems` lists both, so the plan's fault list was left out. |
+| E15 (3) | Turret position in both logs, and its target |
+| Size and time | 800 to 2,800 characters, under 0.5 s |
+
+**Limits.** The cuts are simulated, and halving a steady range suits this rule. They show it isn't drowned out by other rows, not how often real faults look like this. It can't see a change under 20%, anything that isn't a position, or the first three matches of an event. I chose the third rule after seeing the first two fail, though with the measures already fixed.
+
+**Tests.** 112 passed, 0 failed, 1 ignored: the full suite, two at a time, on the step 3 source. 13 page tests and the six reference queries in evals also pass.
+
+**Was step 3 worth it?** `device_problems` and the names are, because they find real dropouts that the plans missed and say which mechanism they belong to. `compare_session` is useful for settings and builds. Its travel rows are unproven on real faults other than the turret. Robot notes are only as good as what people write in them.

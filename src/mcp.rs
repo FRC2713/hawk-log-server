@@ -190,6 +190,12 @@ fn tools() -> Vec<Value> {
             &["session_id"],
         ),
         tool(
+            "compare_session",
+            "Compare a session with the robot's earlier ones at the same event: code build, tuning values and mechanism travel. Changes are leads to check, not causes.",
+            json!({"session_id":session}),
+            &["session_id"],
+        ),
+        tool(
             "build_query",
             "Generate editable SQL for fields from one log. Opt in to compare aligned logs in one session. Use field IDs from find_fields. Run the returned SQL with query.",
             json!({
@@ -266,6 +272,9 @@ enum Tool {
         limit: Option<usize>,
     },
     DeviceProblems {
+        session_id: String,
+    },
+    CompareSession {
         session_id: String,
     },
     BuildQuery(QuerySelection),
@@ -635,6 +644,27 @@ async fn run(app: &App, tool: Tool) -> Result<Value> {
         Tool::DeviceProblems { session_id } => {
             check_session(app, &session_id).await?;
             DEVICE_PROBLEMS.replace("{session}", &literal(&session_id))
+        }
+        Tool::CompareSession { session_id } => {
+            check_session(app, &session_id).await?;
+            let session = literal(&session_id);
+            // Name the fields literally so that the comparison reads only their samples.
+            let fields = format!(
+                "SELECT field_id FROM fields JOIN sources USING (source_id)
+                 WHERE name IN ('/RealMetadata/GitSHA','/RealMetadata/BuildDate','/RealMetadata/GitDirty')
+                   AND (robot_id, event_code) IN
+                       (SELECT (robot_id, event_code) FROM sources WHERE session_id={session})"
+            );
+            let fields = app.read(move |reader| reader.query(&fields)).await?;
+            let builds = fields
+                .rows
+                .iter()
+                .filter_map(|row| row[0].as_str().map(literal))
+                .collect::<Vec<_>>()
+                .join(",");
+            include_str!("mcp/compare.sql")
+                .replace("{session}", &session)
+                .replace("{builds}", if builds.is_empty() { "''" } else { &builds })
         }
         Tool::BuildQuery(selection) => {
             let built = app

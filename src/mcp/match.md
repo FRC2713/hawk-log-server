@@ -63,16 +63,13 @@ Call device_problems with the session ID. It lists devices that stopped reportin
 - A mechanism can stop for reasons that no fault shows. An empty list doesn't clear a device.
 - If Hoot logs are missing, motors and encoders were not checked.
 
-Then compare builds, and the range of any signal you plan to blame:
+Call compare_session with the session ID. It compares each recording with the robot's earlier ones at the event:
 
-```sql
-SELECT session, name, max(value_varchar) AS value FROM records
-WHERE source_id IN ('LOG_ID','OLDER_LOG_ID')
-  AND field_id IN (SELECT field_id FROM fields WHERE source_id IN ('LOG_ID','OLDER_LOG_ID')
-    AND name IN ('/RealMetadata/GitSHA','/RealMetadata/BuildDate','/RealMetadata/GitDirty'))
-  AND source_time_us < 10000000
-GROUP BY ALL ORDER BY name, session
-```
+- `compared_with` lists those sessions. Travel needs at least 3 of them.
+- `build` and `setting` are changes since the previous recording.
+- `travel` is a position that had a steady range and now covers under 80% or over 125% of it. A recording cut short also covers less. It misses smaller changes, and ranges that always vary.
+
+These are leads. Before you blame any other signal, compare its range too:
 
 ```sql
 SELECT session, round(min_value, 3) AS lowest, round(max_value, 3) AS highest, sample_count

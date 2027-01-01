@@ -85,7 +85,7 @@ async fn every_match_guide_query_finds_the_known_answer() {
                 .replace("SIGNAL_NAME", "/RealOutputs/Drive/MeasuredLinearSpeed")
         })
         .collect();
-    assert_eq!(queries.len(), 5);
+    assert_eq!(queries.len(), 4);
 
     let recordings = rows(&router, &queries[0]).await;
     assert_eq!(recordings[0][0], "Final 2 (3)", "newest first");
@@ -116,10 +116,7 @@ async fn every_match_guide_query_finds_the_known_answer() {
         .sum();
     assert_eq!(shots, 3);
 
-    let builds = rows(&router, &queries[3]).await;
-    assert_eq!(builds[0][2], "aaa");
-    assert_eq!(builds[1][2], "bbb");
-    assert_eq!(rows(&router, &queries[4]).await.len(), 3);
+    assert_eq!(rows(&router, &queries[3]).await.len(), 3);
 }
 
 #[tokio::test]
@@ -196,6 +193,93 @@ async fn field_search_returns_usable_ids_and_ranges() {
     )
     .await;
     assert_eq!(linked["error"]["code"], "video_not_available");
+}
+
+#[tokio::test]
+async fn compare_session_reports_steady_ranges_settings_and_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    // The fourth log was never enabled, so its still mechanisms don't count.
+    let logs = [
+        ("aaa", Some(20.0), [1.0, 1.0, 20.0]),
+        ("aaa", Some(20.0), [1.1, 3.0, 20.0]),
+        ("aaa", Some(20.0), [1.0, 9.0, 20.0]),
+        ("zzz", None, [0.1, 1.0, 99.0]),
+        ("bbb", Some(20.0), [0.5, 0.2, 10.0]),
+    ];
+    let mut setup = String::new();
+    for (i, (build, auto_end, [arm, wheel, gain])) in logs.into_iter().enumerate() {
+        let path = dir.path().join("log.wpilog");
+        write_log(
+            &path,
+            &Play {
+                late_s: i as i64 * 1_000,
+                auto_end,
+                build,
+                ..Play::default()
+            },
+        );
+        let upload = Upload {
+            robot: "Hawk".into(),
+            team: Some(2713),
+            season: Some(2026),
+            session: format!("Q{}", i + 1),
+            filename: format!("akit_26-03-15_2{i}-00-00_new_q{}.wpilog", i + 1),
+        };
+        let id = db
+            .upload(upload, &std::fs::read(path).unwrap())
+            .unwrap()
+            .source_id;
+        for (name, low, high) in [
+            ("/Arm/Position", 0.0, arm),
+            ("/Arm/RotorPosition", 0.0, arm),
+            ("/Wheel/Position", 0.0, wheel),
+            ("/Tuning/Arm/P", gain, gain),
+        ] {
+            setup += &format!(
+                "INSERT INTO fields VALUES ('{id}{name}','{id}','{name}','double','',0,0);
+                 INSERT INTO telemetry.field_stats
+                 VALUES ('{id}','{id}{name}',9,0,9,9,{low},{high},0,NULL,NULL);"
+            );
+        }
+    }
+    drop(db);
+    duckdb::Connection::open(dir.path().join("logs.duckdb"))
+        .unwrap()
+        .execute_batch(&setup)
+        .unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let auth = Auth::local(dir.path(), TOKEN).unwrap();
+    let router = App::new(db, auth, None).unwrap().router("");
+    let sessions = rows(&router, "SELECT session_id FROM sessions ORDER BY session").await;
+    let compare = async |i: usize| {
+        let args = json!({"session_id":sessions[i][0]});
+        let reply = invoke(&router, "compare_session", args).await;
+        let found = reply["data"]["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"));
+        found
+            .iter()
+            .map(|r| json!([r[0], r[2], r[4], r[5], r[6]]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        compare(4).await,
+        [
+            json!(["compared_with", null, "Q3, Q2, Q1", null, "3"]),
+            json!(["build", "/RealMetadata/GitSHA", "aaa", "bbb", "1"]),
+            json!(["setting", "/Tuning/Arm/P", "20.0", "10.0", "1"]),
+            json!(["travel", "/Arm/Position", "0.0 to 1.1", "0.0 to 0.5", "3"]),
+        ]
+    );
+    assert_eq!(
+        compare(3).await,
+        [json!(["compared_with", null, null, "never enabled", "0"])]
+    );
+    assert_eq!(
+        compare(0).await,
+        [json!(["compared_with", null, null, null, "0"])]
+    );
 }
 
 #[test]
