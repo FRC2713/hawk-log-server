@@ -235,6 +235,8 @@ async fn compare_session_reports_steady_ranges_settings_and_builds() {
             ("/Arm/RotorPosition", 0.0, arm),
             ("/Wheel/Position", 0.0, wheel),
             ("/Tuning/Arm/P", gain, gain),
+            // A target that happened not to move is not a setting.
+            ("/RealOutputs/Target", gain, gain),
         ] {
             setup += &format!(
                 "INSERT INTO fields VALUES ('{id}{name}','{id}','{name}','double','',0,0);
@@ -360,7 +362,7 @@ async fn struct_recipe_reads_every_double() {
     .await;
     let recipe = guide("recipes").unwrap().replace('\r', "");
     let sql = recipe
-        .split("## Read a struct value")
+        .split("## Read a long struct array")
         .nth(1)
         .unwrap()
         .split("```sql\n")

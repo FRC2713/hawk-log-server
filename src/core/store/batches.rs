@@ -1,5 +1,6 @@
-//! Reuse decoder buffers for general samples. Cluster high-rate Hoot doubles
+//! Reuse decoder buffers for general samples. Cluster Hoot doubles and struct members
 //! by signal within bounded windows so DuckDB can skip unrelated row groups.
+use super::structs::{Member, Schemas};
 use super::*;
 use duckdb::arrow::{
     array::{ArrayRef, AsArray, Float64Array, Int64Array, StringArray, StringBuilder},
@@ -9,7 +10,8 @@ use duckdb::arrow::{
 use std::collections::hash_map::Entry as Slot;
 
 // These are the decoder revisions that produced the persisted samples.
-pub(super) const WPILOG_REV: &str = "073dbec7f4a54ca2aeb25d2fb98599c53c51bd44";
+// The part after the plus sign is this importer's own version.
+pub(super) const WPILOG_REV: &str = "073dbec7f4a54ca2aeb25d2fb98599c53c51bd44+structs";
 pub(super) const HOOT_REV: &str = "69a28a7584ef387a534c2b91c7e161e70bc727e5";
 
 #[test]
@@ -18,7 +20,8 @@ fn decoder_revisions_match_cargo_pins() {
         assert!(
             include_str!("../../../Cargo.toml")
                 .lines()
-                .any(|line| line.starts_with(name) && line.contains(rev)),
+                .any(|line| line.starts_with(name)
+                    && line.contains(rev.split('+').next().unwrap())),
             "Update {name} import diagnostics"
         );
     }
@@ -117,8 +120,12 @@ pub(super) fn write_wpilog(
     let reader = DataLogReader::new(bytes);
     // The stream retains all Start records, even those with no samples. Check
     // admission before it can allocate a whole log's worth of declarations.
+    // Struct layouts can also follow the first values, so collect them here.
     let mut ids = Vec::new();
     let mut samples = 0;
+    let mut schemas = Schemas::default();
+    let mut structs: Vec<Option<Struct>> = Vec::new();
+    let mut active = HashMap::new();
     for (n, item) in reader.records()?.enumerate() {
         if n % BATCH_ROWS == 0 {
             c.check()?;
@@ -132,7 +139,27 @@ pub(super) fn write_wpilog(
                 ));
             }
             ids.push(derived_id(&["field", source, &ids.len().to_string()]));
+            let start = record.get_start_data()?;
+            active.insert(start.entry, structs.len());
+            structs.push(
+                (start.type_name == "structschema" || start.type_name.starts_with("struct:")).then(
+                    || Struct {
+                        name: start.name,
+                        declared: start.type_name,
+                        longest: 0,
+                        first: 0,
+                        members: Vec::new(),
+                    },
+                ),
+            );
         } else if !record.is_control() {
+            if let Some(Some(s)) = active.get(&record.entry).map(|&i| &mut structs[i]) {
+                if s.declared == "structschema" {
+                    schemas.add(&s.name, &record.get_str());
+                } else {
+                    s.longest = s.longest.max(record.data.len());
+                }
+            }
             samples += 1;
             if samples > 4_000_000 {
                 return Err(Error::new(
@@ -143,6 +170,12 @@ pub(super) fn write_wpilog(
         }
     }
 
+    let base = next_double_key(conn)?;
+    let mut doubles = Doubles::new(
+        conn,
+        base,
+        declare_members(conn, source, base, &schemas, &mut structs)?,
+    )?;
     let mut stats = Stats::default();
     let mut recorded_at = i64::MIN;
     let mut writer = Samples::new(conn, source);
@@ -196,6 +229,23 @@ pub(super) fn write_wpilog(
                     }
                 }
             }
+            DataType::Binary => {
+                let values = values.as_binary::<i32>();
+                let sequences = updates["source_sequence"].as_primitive::<Int64Type>();
+                let times = updates["source_time_us"].as_primitive::<Int64Type>();
+                for (row, &i) in indices.iter().enumerate() {
+                    let Some(s) = &structs[i as usize] else {
+                        continue;
+                    };
+                    for (n, member) in s.members.iter().enumerate() {
+                        // An array can be shorter than the longest one.
+                        if let Some(value) = member.read(values.value(row)) {
+                            let (sequence, time) = (sequences.value(row), times.value(row));
+                            doubles.push(s.first + n, sequence, time, value, c)?;
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         writer.append(
@@ -206,6 +256,7 @@ pub(super) fn write_wpilog(
         stats.observe(&updates);
     }
     writer.finish()?;
+    doubles.finish(c)?;
     let mut fields = conn.appender("fields")?;
     for (i, f) in stream.declarations().iter().enumerate() {
         fields.append_row(params![
@@ -226,6 +277,67 @@ pub(super) fn write_wpilog(
     )?;
     c.check()?;
     Ok(stats)
+}
+
+/// A struct signal and the numbers read from it.
+struct Struct {
+    name: String,
+    declared: String,
+    longest: usize,
+    /// Where its members start among the log's decoded numbers.
+    first: usize,
+    members: Vec<Member>,
+}
+
+/// Give every number inside a struct its own signal, such as
+/// `/RealOutputs/Odometry/Robot/translation/x`. Returns how many there are.
+fn declare_members(
+    conn: &Connection,
+    source: &str,
+    base: i64,
+    schemas: &Schemas,
+    structs: &mut [Option<Struct>],
+) -> Result<usize> {
+    let mut fields = conn.appender("fields")?;
+    let mut dictionary = conn.appender_to_db("double_fields", "telemetry")?;
+    let mut count = 0;
+    for (i, s) in structs.iter_mut().enumerate() {
+        let Some(s) = s else { continue };
+        s.first = count;
+        s.members = schemas.members(&s.declared, s.longest);
+        for member in &s.members {
+            let id = derived_id(&["field", source, &i.to_string(), &member.path]);
+            let mut metadata = serde_json::json!({"struct": s.declared, "signal": s.name});
+            if let Some(unit) = member.unit(&s.declared) {
+                metadata["unit"] = unit.into();
+            }
+            let name = format!("{}/{}", s.name, member.path);
+            fields.append_row(params![
+                id,
+                source,
+                name,
+                "double",
+                metadata.to_string(),
+                None::<i64>,
+                i as i64
+            ])?;
+            dictionary.append_row(params![base + count as i64, source, id])?;
+            count += 1;
+        }
+    }
+    fields.flush()?;
+    dictionary.flush()?;
+    Ok(count)
+}
+
+// The store admits a single writer. Allocate compact double keys within the
+// same transaction as the samples and their public field identities.
+fn next_double_key(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT coalesce(max(field_key), -1) + 1 FROM telemetry.double_fields",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 // Text states repeat across millions of frames. Store the field and text
@@ -335,14 +447,25 @@ impl<'a> Doubles<'a> {
             .values();
         let values = updates["value"].as_primitive::<Float64Type>().values();
         for (row, field) in fields.enumerate() {
-            let sequence = sequences[row];
-            let window = sequence / WINDOW_ROWS;
-            if window != self.window {
-                self.emit(c)?;
-                self.window = window;
-            }
-            self.groups[field].push((sequence, times[row], values[row]));
+            self.push(field, sequences[row], times[row], values[row], c)?;
         }
+        Ok(())
+    }
+
+    fn push(
+        &mut self,
+        field: usize,
+        sequence: i64,
+        time: i64,
+        value: f64,
+        c: &Control,
+    ) -> Result<()> {
+        let window = sequence / WINDOW_ROWS;
+        if window != self.window {
+            self.emit(c)?;
+            self.window = window;
+        }
+        self.groups[field].push((sequence, time, value));
         Ok(())
     }
 
@@ -389,13 +512,7 @@ pub(super) fn write_hoot(
     )?;
     save_hoot_header(conn, source, reader.header())?;
     let report = reader.infer_schema()?;
-    // The store admits a single writer. Allocate compact double keys within
-    // the same transaction as the samples and their public field identities.
-    let base: i64 = conn.query_row(
-        "SELECT coalesce(max(field_key), -1) + 1 FROM telemetry.double_fields",
-        [],
-        |r| r.get(0),
-    )?;
+    let base = next_double_key(conn)?;
     let mut fields = conn.appender("fields")?;
     let mut dictionary = conn.appender_to_db("double_fields", "telemetry")?;
     let mut signals = HashMap::new();

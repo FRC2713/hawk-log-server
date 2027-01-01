@@ -1,5 +1,13 @@
 # 6. Readable positions and other struct values
 
+**Status: built on feat/match-analysis**, in `src/core/store/structs.rs`. Results are in results.md. Changes from the plan:
+
+- The layout parser is in this repo, so wpilog-polars doesn't change and nothing has to be published.
+- All members are stored as doubles. Booleans and enums become numbers, as Hoot faults already are. 64-bit integers, text and types with bit fields are left as bytes.
+- `telemetry.hoot_doubles` keeps its name. Renaming it would need a migration for the existing library.
+- There is no `blob_double` macro or layout table. The recipe covers long arrays.
+- `WPILOG_REV` has a "+structs" suffix, so old WPILogs show "Update available" and need one reprocess to get these signals.
+
 ## 1. Problem
 
 Struct values are stored as raw bytes in `value_blob` and returned as base64. The chat exported two results (34K and 80K characters) and decoded them in Python (claude2.txt 1922-1943, 2902-2948).

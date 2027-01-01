@@ -88,9 +88,9 @@ FROM samples WHERE next_t - t > 500000
 ORDER BY seconds DESC LIMIT 10
 ```
 
-## Read a struct value
+## Read a long struct array
 
-Poses and other structs are bytes in value_blob. Each double takes 8 bytes, low byte first. A Pose2d is x, y (metres) and heading (radians), starting at bytes 0, 8 and 16. This reads every double in a value, so position 0 is x, 1 is y and 2 is the heading.
+Single structs, and arrays of up to 8 numbers, already have a signal for each number. Search for the struct's name with find_fields. Longer arrays, such as trajectories, are bytes in value_blob. Each double takes 8 bytes, low byte first. This reads every double in a value. In a Pose2d[], positions 0, 1 and 2 are the first pose's x, y and heading, and 3 starts the next pose.
 
 ```sql
 SELECT source_time_us, o // 8 AS position,

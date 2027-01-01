@@ -27,6 +27,7 @@ mod projection;
 mod quack;
 pub mod scouting;
 mod session;
+mod structs;
 mod summaries;
 mod transfer;
 
@@ -497,9 +498,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         if format == "hoot" {
             for sql in [
-                "DELETE FROM telemetry.hoot_doubles WHERE field_key IN (SELECT field_key FROM telemetry.double_fields WHERE source_id=?)",
                 "DELETE FROM telemetry.hoot_strings WHERE string_key IN (SELECT string_key FROM telemetry.string_keys WHERE source_id=?)",
-                "DELETE FROM telemetry.double_fields WHERE source_id=?",
                 "DELETE FROM telemetry.string_keys WHERE source_id=?",
                 "DELETE FROM hoot_headers WHERE source_id=?",
             ] {
@@ -507,6 +506,8 @@ impl Store {
             }
         }
         for sql in [
+            "DELETE FROM telemetry.hoot_doubles WHERE field_key IN (SELECT field_key FROM telemetry.double_fields WHERE source_id=?)",
+            "DELETE FROM telemetry.double_fields WHERE source_id=?",
             "DELETE FROM telemetry.samples WHERE source_id=?",
             "DELETE FROM telemetry.field_stats WHERE source_id=?",
             "DELETE FROM telemetry.device_periods WHERE source_id=?",

@@ -207,3 +207,38 @@ Plan 8 measured 0 to 8 flags with at least 7 earlier logs. Here E14 had 26 with 
 **Tests.** 112 passed, 0 failed, 1 ignored: the full suite, two at a time, on the step 3 source. 13 page tests and the six reference queries in evals also pass.
 
 **Was step 3 worth it?** `device_problems` and the names are, because they find real dropouts that the plans missed and say which mechanism they belong to. `compare_session` is useful for settings and builds. Its travel rows are unproven on real faults other than the turret. Robot notes are only as good as what people write in them.
+
+## Step 4: struct values as signals
+
+Each number in a WPILog struct is now its own signal, decoded at import by a small layout parser in `structs.rs`. Nothing has to be published in wpilog-polars.
+
+**Cost**, for the largest WPILog of each robot imported into an empty library. Times are from two runs of each build.
+
+| | E11 (2713) before | after | Q87 (148) before | after |
+|---|---|---|---|---|
+| Import | 11.7, 11.8 s | 12.7, 12.8 s | 8.5, 8.6 s | 9.3 s twice |
+| Peak memory of the server | 329 MiB | 351 MiB | 293 MiB | 314 MiB |
+| Database | 45.0 MiB | 56.3 MiB | 50.3 MiB | 57.0 MiB |
+| Readings | 2,517,477 | +1,337,459 | 2,137,393 | +523,963 |
+| Signals | 612 | 697 | 594 | 705 |
+
+Reprocessing all 24 WPILogs in the test library took 179 s, with a server peak of 1,489 MiB. The database grew from 4,114 to 4,297 MB (4.4%), though Hoot logs make up most of it. Import is limited to 120 s on the server, and the build tested here is unoptimized.
+
+**Reading x, y and heading.**
+
+| | Before (the step 1 recipe) | After |
+|---|---|---|
+| Found by find_fields | One struct with no unit or range | Three signals with units and ranges |
+| Query | Byte slicing, one row per number | `build_query` with three field IDs, one row per time |
+| Minimum, maximum and comparisons | Only by decoding every value | In `signal_summaries`, like any number |
+| Calls | 2 | 3: find, build and query |
+
+So it takes one more call than the recipe, but no byte offsets, and the result works everywhere a number does.
+
+**Side effects on the earlier steps.**
+
+- Field search still puts all 8 test signals 1st or 2nd. The replies are longer: 25,608 characters, from 18,900 in step 2. Part of that is step 3's device name column. I did not split the two.
+- "robot pose" in E11 lists another pose's numbers first. Each pose now takes 3 to 7 rows, so broad searches fill up faster.
+- Match links are identical. `compare_session` began to list a constant path target as a setting, so it now ignores robot outputs.
+
+**Tests.** 116 passed, 0 failed, 1 ignored: the full suite, two at a time, on the step 4 source. 13 page tests and the six reference queries also pass. The guide's four queries ran on six real matches and found the right match each time.

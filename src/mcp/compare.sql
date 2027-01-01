@@ -37,7 +37,7 @@ WITH powered AS (
     FROM earlier e JOIN signal_summaries b ON b.source_id=e.source_id AND e.back=1
     JOIN signal_summaries n ON n.source_id=e.target AND n.name=b.name AND n.declared_type=b.declared_type
     WHERE n.min_value=n.max_value AND b.min_value=b.max_value AND n.min_value <> b.min_value
-      AND NOT regexp_matches(lower(n.name), 'fault|^/(systemstats|driverstation|powerdistribution)/')
+      AND NOT regexp_matches(lower(n.name), 'fault|^/(systemstats|driverstation|powerdistribution|realoutputs|replayoutputs)/')
 ), builds AS (
     SELECT source_id, name, any_value(field_id) AS field_id, max(value_varchar) AS value
     FROM records WHERE field_id IN ({builds}) AND source_time_us < 10000000 GROUP BY source_id, name

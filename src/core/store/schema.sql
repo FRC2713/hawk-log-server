@@ -119,8 +119,8 @@ CREATE TABLE IF NOT EXISTS telemetry.samples (
     value_bigint_list BIGINT[], value_float_list FLOAT[], value_double_list DOUBLE[],
     value_varchar_list VARCHAR[]
 );
--- High-rate Hoot doubles carry one compact field key per update. Keep the
--- public IDs in the dictionary once per channel, not once per sample.
+-- High-rate Hoot doubles, and the numbers inside WPILog structs, carry one
+-- compact field key per update. Keep the public IDs in the dictionary once per channel, not once per sample.
 CREATE TABLE IF NOT EXISTS telemetry.double_fields (
     field_key BIGINT PRIMARY KEY, source_id VARCHAR NOT NULL, field_id VARCHAR NOT NULL
 );
