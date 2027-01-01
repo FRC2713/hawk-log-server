@@ -282,4 +282,12 @@ E11's CANivore log, 80.5 million readings, into an empty library, two runs each:
 | Import | 93.8, 93.6 s | 98.2, 94.5 s |
 | Peak memory of the server | 662 MiB | 704 MiB |
 
-This build is unoptimized. Imports are limited to 120 s, so check the largest log on the release build before deploying.
+These builds left the Rust code unoptimized. With it optimized, after merging the contact sheet work:
+
+| | Import | Peak memory |
+|---|---|---|
+| E11's CANivore log, two runs | 20.0, 21.1 s | 705 MiB |
+| E11 WPILog | 3.8 s | 350 MiB |
+| 148's Q87 WPILog | 3.4 s | 313 MiB |
+
+Imports are limited to 120 s. This was the development profile with optimization turned on, which keeps checks that a release build drops. It ran on the laptop, not the live server, which may be slower.
