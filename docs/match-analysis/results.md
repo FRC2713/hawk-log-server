@@ -242,3 +242,44 @@ So it takes one more call than the recipe, but no byte offsets, and the result w
 - Match links are identical. `compare_session` began to list a constant path target as a setting, so it now ignores robot outputs.
 
 **Tests.** 116 passed, 0 failed, 1 ignored: the full suite, two at a time, on the step 4 source. 13 page tests and the six reference queries also pass. The guide's four queries ran on six real matches and found the right match each time.
+
+## AI answers
+
+How they are graded, decided before grading any: a second model call (`claude-sonnet-5-6`, no tools) sees the question, plan 4's facts and one answer, in random order and without knowing which server it came from. It must quote the answer for each fact it finds, and a script checks that the quote is there. Plan 4's combined facts are split, which gives 9 facts for 2713 and 6 for 148. The video offset isn't counted, because the plan asks for it only if an answer relates the clocks.
+
+All 18 approved runs are used. Two baseline runs were lost when the test server was stopped for low memory, so 2713's and 148's baselines have two runs each.
+
+| Question | Server | Facts, first grading | Facts, corrected | Calls | Failed calls | Thousand characters |
+|---|---|---|---|---|---|---|
+| 2713's last match | Baseline | 3, 3 of 9 | 3, 3 of 9 | 24, 25 | 5, 2 | 64, 79 |
+| 2713's last match | Step 1 | 1, 3, 3 of 9 | 3, 4, 4 of 9 | 38, 22, 27 | 6, 1, 2 | 94, 80, 66 |
+| 2713's last match | Step 4 | 6, 6, 6 of 9 | 7, 7, 7 of 9 | 33, 34, 32 | 3, 4, 4 | 97, 105, 125 |
+| 148 Qual 42 | Baseline | 3, 3 of 6 | 3, 3 of 6 | 25, 35 | 2, 4 | 140, 172 |
+| 148 Qual 42 | Step 1 | 3, 2, 2 of 6 | 4, 4, 3 of 6 | 32, 30, 37 | 3, 5, 5 | 133, 159, 129 |
+| 148 Qual 42 | Step 4 | 3, 2, 2 of 6 | 4, 3, 3 of 6 | 36, 34, 44 | 2, 5, 4 | 193, 174, 148 |
+
+No answer made a forbidden claim in the corrected grading. Every quote was found in its answer.
+
+**Why there are two gradings.** The first marked all three step 1 answers about 2713 as the wrong match, although they name Final 2 and cite the right file. Reading the answers showed three bad statements, and two were my mistakes. The grader took "e15" in the file name for a different session. The disabled time was accepted only in log time, not match time. I had also copied the 148 wheel fact as "30 to 55 s" when plan 4 says from about 55 s. I corrected those statements and graded every answer again. The correction came after I had seen the answers, so the first grading is kept here.
+
+**What changed**
+
+- **Turret motor silent for 78 s, and its restart:** in 0 of 2 baseline answers, 0 and 1 of 3 after step 1, and 3 of 3 after step 4. `device_problems` shows both.
+- **New build:** 0 of 2, 0 of 3, then 3 of 3. **Smaller turret range:** 0 of 2, 0 of 3, then 2 of 3. `compare_session` shows both.
+- **148's drive stopped by a code state at 53 s:** in 0 of 2 baseline answers and all 6 later ones. Plan 4 doesn't list this, and I noticed it while reading, so it isn't in the scores. The raw log confirms the state from 53.1 s and no new drive request after it.
+- **Steps 2 to 4 did nothing measurable for the 148 question.** That robot has no Hoot logs, and its step 1 and step 4 scores are about the same.
+- **Still missing:** 7 of 8 answers about 2713 don't say that it sat still from about 6 to 24 s, though the guide's third query shows it. No answer about 148 compares its fuel with its other matches.
+- **More work per answer:** step 4 used 32 to 44 calls, against 24 to 35 at baseline, and returned more text. Failed calls did not fall: 2 to 5 per run, against 2 to 5. Most were video requests for matches with no video, guessed column names, a session name used as an ID, and functions that aren't allowed.
+
+**What this doesn't show.** Two or three runs per question can't support small differences. 2713's question is about E15 (3), which shaped several plans, so its gain is the best case. The 148 question is the fairer test, and there the gain came from step 1.
+
+## Cost of the device scan at import
+
+E11's CANivore log, 80.5 million readings, into an empty library, two runs each:
+
+| | Step 2 | Step 4 |
+|---|---|---|
+| Import | 93.8, 93.6 s | 98.2, 94.5 s |
+| Peak memory of the server | 662 MiB | 704 MiB |
+
+This build is unoptimized. Imports are limited to 120 s, so check the largest log on the release build before deploying.

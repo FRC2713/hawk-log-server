@@ -1,5 +1,10 @@
 # Plan 4: a match review guide, and a check that it works
 
+**Status: built on feat/match-analysis.** Results are in results.md. Changes from the plan:
+
+- The guide is shorter than the text below. Match links replaced the SQL that compared clocks and speeds. `device_problems` and `compare_session` replaced the fault and build queries.
+- Check B was run with a separate script. `--url`, `--questions` and `evals/match_reviews.json` were not added, because that file would put facts about real matches in the repository.
+
 **Recommendation:** add one guide, `match`, that puts log and video evidence in a fixed order. Make the server instructions send every match question to it first. Check it with a synthetic case in CI and two real matches run by hand.
 
 ## 1. Problem and evidence
