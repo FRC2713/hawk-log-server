@@ -5,7 +5,7 @@ description: Analyze FRC scouting data, match video frames and robot telemetry f
 
 Use the Hawk MCP tools for both event laptops and team hosts. If the tools are unavailable, help the user connect their MCP client to the server's /mcp endpoint. Keep credentials out of messages, SQL and reports.
 
-For scouting and video, read the scouting guide with read_guide and use catalog with kind matches and no robot. Query scout_teams, scout_events and scout_tracks. Include estimate ranges and identity uncertainty. Use get_match_frames with elapsed microseconds from auto start. Only call pull_match_video when the user asks to download a recording to the shared server. Check actual frame times and gaps. Check match_status and match_problem in sources before comparing to robot telemetry.
+For scouting and video, read the scouting guide with read_guide and use catalog with kind matches and no robot. Query scout_teams, scout_events and scout_tracks. Include estimate ranges and identity uncertainty. Check video_ranges_us in the matches catalog for available video. Scan an interval with get_match_contact_sheet, then use get_match_frames for detail. Both take elapsed microseconds from auto start, or source_id and log times for a log that is linked to a match. Only call pull_match_video when the user asks to download a recording to the shared server. Check actual frame times and gaps. Check match_status and match_problem in sources before comparing to robot telemetry.
 
 For a question about a match, read the match guide with read_guide and follow its order.
 

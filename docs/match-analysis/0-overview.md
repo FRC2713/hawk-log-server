@@ -3,10 +3,9 @@
 **Goal:** make the log server better at match analysis for next season. The 2026 matches in these plans are test data.
 
 Eight plans, checked against each other. Where this page and a plan disagree, this page wins.
-**Status:** steps 1 to 4 are built on the local branch `feat/match-analysis` and measured in [results.md](results.md). Nothing is merged or deployed, and the live server runs an older build. Each plan starts with what was built differently. The sections below are the plan as it was agreed.
+**Status:** steps 1 to 4 are built on the local branch `feat/match-analysis` and measured in [results.md](results.md). Nothing is merged or deployed, and the live server runs an older build. Each plan starts with what was built differently. The contact sheet work is merged into the same branch: `get_match_contact_sheet` takes match or log times, and the matches catalog has both the robot filter and the video times. The sections below are the plan as it was agreed.
 
 **Still open**
-- The contact sheet work was not committed, so it is not connected. When it lands, `get_match_contact_sheet` should accept `source_id` with log times as `get_match_frames` does (`frames.rs` does the conversion), and its matches catalog change should keep the robot filter.
 - After a deploy, the first start fills in links, timers and devices for the whole library. Reprocess WPILogs once to get struct values as signals.
 - The evals runner has no `--url` or `--questions` option. The real-match runs in results.md used a separate script.
 

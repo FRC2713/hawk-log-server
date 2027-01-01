@@ -29,6 +29,28 @@ match_time_us is estimated elapsed microseconds from auto start, including the p
 
 scout_clock has the timer shown on the broadcast and scout_timing has the match anchors. Use them instead of reading the JSON.
 
-Call get_match_frames with match_key and match_times_us, or source_id and log_times_us (one to six integers). Report actual_us, any gaps and timing uncertainty. A frame is at or up to 50 ms after the requested time. Analysis frames contain measurements only.
+## Video frames
 
-If video is unavailable and the user asks to download it, call pull_match_video with match_key, then retry get_match_frames. This saves a silent recording and timing file on the shared server. Existing files are preserved. Automatic timing uses the scouting export's clock and YouTube offset. Check visible match events before assuming exact alignment. If the clock has cuts or the download fails, report the limitation.
+The matches catalog has video_ranges_us, a list of [start, exclusive stop] match times with local video. Null means no usable video. A null sha256 means the match has video but no scouting export. Times outside the ranges return a gap.
+
+1. Find the moment. Use match_time_us from scout_events or scout_tracks, or scan with get_match_contact_sheet. It returns one image with 2 to 16 evenly spaced frames (default 9), each labelled with its match time in seconds. Read it left to right, then down. A blank tile has no picture. The tiles array gives its error, and the exact time of every other tile.
+2. Narrow the interval and repeat until the spacing is about 1 second or less.
+3. Read detail with get_match_frames, using one to six timestamps per call. Space them 100000 to 250000 apart to follow fast motion. Make more calls if needed.
+
+Query results return match_time_us as a string. Pass it as an integer. For a launch at "6103448", first scan the seconds around it:
+
+```json
+{"match_key":"2026new_qm33","match_start_us":4000000,"match_stop_us":8500000,"count":9}
+```
+
+Then call get_match_frames around the launch:
+
+```json
+{"match_key":"2026new_qm33","match_times_us":[5903448,6003448,6103448,6203448]}
+```
+
+For a robot log that is linked to a match, both tools also take source_id with the log's source_time_us: log_start_us and log_stop_us for a contact sheet, or log_times_us for frames. Labels still show match time. Results add requested_log_us and actual_log_us, and match_error_us says how closely the two clocks agree.
+
+Match each picture to its time with image_index, which counts images in the response from 0. Results with an error have no image, so list positions can differ. A frame is at or up to 50 ms after the requested time. Cite actual_us, and report gaps and timing uncertainty. Stills can miss events between them. Do not infer that something never happened from widely spaced frames. Analysis frames contain measurements only.
+
+If video is unavailable and the user asks to download it, call pull_match_video with match_key, then retry. This saves a silent recording and timing file on the shared server. Existing files are preserved. Automatic timing uses the scouting export's clock and YouTube offset. Check visible match events before assuming exact alignment. If the clock has cuts or the download fails, report the limitation.

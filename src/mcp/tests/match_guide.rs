@@ -121,7 +121,7 @@ async fn every_match_guide_query_finds_the_known_answer() {
 
 #[tokio::test]
 async fn field_search_returns_usable_ids_and_ranges() {
-    let (_dir, router) = library();
+    let (dir, router) = library();
     let logs = rows(
         &router,
         "SELECT session_id, robot_id, source_id FROM sources ORDER BY filename",
@@ -193,6 +193,71 @@ async fn field_search_returns_usable_ids_and_ranges() {
     )
     .await;
     assert_eq!(linked["error"]["code"], "video_not_available");
+
+    // Outside the video, each tile still gives both clocks.
+    let videos = dir.path().join("videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    std::fs::write(videos.join("2026new_f1m2.mp4"), []).unwrap();
+    std::fs::write(
+        videos.join("2026new_f1m2.json"),
+        r#"[{"match_start_us":0,"match_stop_us":1,"video_start_us":0}]"#,
+    )
+    .unwrap();
+    let range = json!({"source_id":logs[1][2],"log_start_us":AUTO_US + 1_000_000,
+        "log_stop_us":AUTO_US + 5_000_000,"count":2});
+    let sheet = invoke(&router, "get_match_contact_sheet", range.clone()).await;
+    assert_eq!(sheet["data"]["match_key"], "2026new_f1m2", "{sheet}");
+    assert!(sheet["data"]["match_error_us"].is_i64());
+    for (tile, log_us) in [(0, AUTO_US + 1_000_000), (1, AUTO_US + 3_000_000)] {
+        let tile = &sheet["data"]["tiles"][tile];
+        assert_eq!(tile["error"], "gap");
+        // Converting to match time and back can round by a microsecond.
+        assert!((tile["requested_log_us"].as_i64().unwrap() - log_us).abs() <= 1);
+        let match_us = tile["requested_us"].as_i64().unwrap();
+        assert!((match_us - (log_us - AUTO_US - 500_000)).abs() <= 100_000);
+    }
+    let mut both = range;
+    both["match_key"] = json!("2026new_f1m2");
+    let unclear = invoke(&router, "get_match_contact_sheet", both).await;
+    assert_eq!(unclear["error"]["code"], "invalid_arguments");
+}
+
+#[tokio::test]
+#[ignore = "requires FFmpeg on PATH"]
+async fn log_times_read_the_matching_video_frames() {
+    let (dir, router) = library();
+    let source = &rows(&router, "SELECT source_id FROM sources ORDER BY filename").await[1][0];
+    let videos = dir.path().join("videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .args(["testsrc=size=320x180:rate=30:duration=12", "-c:v", "mpeg4"])
+        .arg(videos.join("2026new_f1m2.mp4"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::write(
+        videos.join("2026new_f1m2.json"),
+        r#"[{"match_start_us":0,"match_stop_us":9000000,"video_start_us":2000000}]"#,
+    )
+    .unwrap();
+
+    let start = AUTO_US + 1_000_000;
+    let args = json!({"source_id":source,"log_times_us":[start]});
+    let frames = invoke(&router, "get_match_frames", args).await;
+    let args =
+        json!({"source_id":source,"log_start_us":start,"log_stop_us":start + 4_000_000,"count":4});
+    let sheet = invoke(&router, "get_match_contact_sheet", args).await;
+    assert_eq!(frames["data"][0]["image_index"], 0, "{frames}");
+    assert_eq!(sheet["data"]["image_index"], 0, "{sheet}");
+    let tiles = sheet["data"]["tiles"].as_array().unwrap();
+    assert_eq!(tiles.len(), 4);
+    for (i, frame) in tiles.iter().enumerate().chain([(0, &frames["data"][0])]) {
+        let us = |name: &str| frame[name].as_i64().unwrap_or_else(|| panic!("{frame}"));
+        let log_us = start + 1_000_000 * i as i64;
+        assert!((0..=50_001).contains(&(us("actual_log_us") - log_us + 1)));
+        assert_eq!(us("video_time_us") - us("actual_us"), 2_000_000);
+    }
 }
 
 #[tokio::test]

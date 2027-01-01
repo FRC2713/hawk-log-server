@@ -12,6 +12,12 @@ const TOKEN: &str = "native-test-token";
 fn server() -> (tempfile::TempDir, Router) {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).unwrap();
+    add_log(&mut db);
+    let auth = Auth::local(dir.path(), TOKEN).unwrap();
+    (dir, App::new(db, auth, None).unwrap().router(""))
+}
+
+fn add_log(db: &mut Store) {
     db.upload(
         Upload {
             robot: "Test".into(),
@@ -23,8 +29,6 @@ fn server() -> (tempfile::TempDir, Router) {
         include_bytes!("../../tests/fixtures/synthetic-two-double.hoot"),
     )
     .unwrap();
-    let auth = Auth::local(dir.path(), TOKEN).unwrap();
-    (dir, App::new(db, auth, None).unwrap().router(""))
 }
 
 #[tokio::test]
@@ -64,6 +68,80 @@ async fn scouting_frames_require_registered_media_and_covered_times() {
     assert_eq!(existing["data"]["status"], "unchanged");
     let result = invoke(&router, "get_match_frames", args).await;
     assert_eq!(result["data"][0]["error"], "gap");
+    let range =
+        json!({"match_key":"2026new_qm33","match_start_us":100,"match_stop_us":300,"count":2});
+    let sheet = invoke(&router, "get_match_contact_sheet", range).await;
+    assert_eq!(
+        sheet["data"]["tiles"],
+        json!([
+            {"tile":0,"requested_us":100,"error":"gap"},
+            {"tile":1,"requested_us":200,"error":"gap"}
+        ])
+    );
+    assert!(sheet["data"].get("image_index").is_none());
+}
+
+#[tokio::test]
+async fn match_catalog_lists_video_ranges_with_and_without_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    add_log(&mut db);
+    for (key, team) in [("2026new_qm1", 148), ("2026new_qm33", 2713)] {
+        let meta = json!({"id":key,"exported_at":"2026-12-24T04:07:51+00:00","frames":4,"fps":10.0,
+            "events":{"match_start":1},"tables":{"scouting_summary":[{"slot":"B1","team":team}]}});
+        let frames = json!({"id":key,"frames":4,"fps":10.0,"tracks_f0":1,"tracks":{},
+            "launches":{"fields":["launch_frame","slot","target"],"rows":[]}});
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, value) in [("meta.json", meta), ("frames.json", frames)] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, value.to_string().as_bytes()).unwrap();
+        }
+        let imported = db.scout_zip(&zip.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(imported[0]["status"], "imported", "{imported:?}");
+    }
+    let videos = dir.path().join("videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    let span = r#"[{"match_start_us":0,"match_stop_us":100,"video_start_us":42},
+        {"match_start_us":200,"match_stop_us":300,"video_start_us":242}]"#;
+    for (key, timing) in [
+        ("2026new_qm33", span),
+        ("2026new_qm2", span),
+        ("2026new_qm3", "[]"),
+    ] {
+        std::fs::write(videos.join(key).with_extension("mp4"), []).unwrap();
+        std::fs::write(videos.join(key).with_extension("json"), timing).unwrap();
+    }
+    // A timing file without a recording is not usable video.
+    std::fs::write(videos.join("2026new_qm4.json"), span).unwrap();
+    let auth = Auth::local(dir.path(), TOKEN).unwrap();
+    let router = App::new(db, auth, None).unwrap().router("");
+    let matches = invoke(&router, "catalog", json!({"kind":"matches"})).await;
+    assert_eq!(matches["data"]["columns"][3]["name"], "video_ranges_us");
+    let rows = matches["data"]["rows"].as_array().unwrap();
+    let listed: Vec<_> = rows
+        .iter()
+        .map(|r| json!([r[0], r[1].is_string(), r[3]]))
+        .collect();
+    assert_eq!(
+        json!(listed),
+        json!([
+            ["2026new_qm1", true, null],
+            ["2026new_qm2", false, [[0, 100], [200, 300]]],
+            ["2026new_qm33", true, [[0, 100], [200, 300]]]
+        ])
+    );
+    // Only exports say who played, so a robot's list leaves out video without one.
+    let robots = invoke(&router, "list_robots", json!({})).await;
+    let args = json!({"kind":"matches","robot":robots["data"]["rows"][0][0]});
+    let played = invoke(&router, "catalog", args).await;
+    assert_eq!(played["data"]["columns"][3]["name"], "video_ranges_us");
+    let rows = played["data"]["rows"].as_array().unwrap();
+    let listed: Vec<_> = rows.iter().map(|r| json!([r[0], r[3]])).collect();
+    assert_eq!(
+        json!(listed),
+        json!([["2026new_qm33", [[0, 100], [200, 300]]]])
+    );
 }
 
 #[tokio::test]
@@ -95,8 +173,9 @@ async fn rpc(router: &Router, method: &str, params: Value) -> Value {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let reply: Value =
-        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    // Room for the largest picture reply, which is base64.
+    let body = to_bytes(response.into_body(), 5_000_000).await.unwrap();
+    let reply: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(reply["id"], "check");
     assert!(reply["result"].is_object(), "{reply}");
     reply["result"].clone()
@@ -145,9 +224,10 @@ async fn transport_requires_auth_and_exposes_guides() {
     assert_eq!(init["serverInfo"]["title"], "Hawk Log Server");
     let listed = rpc(&router, "tools/list", json!({})).await;
     let tools = listed["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 17);
     assert!(tools.iter().any(|t| t["name"] == "pull_match_video"));
     assert!(tools.iter().any(|t| t["name"] == "get_match_frames"));
+    assert!(tools.iter().any(|t| t["name"] == "get_match_contact_sheet"));
     for t in tools {
         assert_eq!(
             t["annotations"]["readOnlyHint"],

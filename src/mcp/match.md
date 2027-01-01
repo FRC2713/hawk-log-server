@@ -32,7 +32,7 @@ A recording with no rows was never enabled, so keep looking. A log that starts i
 
 ## 2. Convert times
 
-Match time is seconds after auto starts on the video. `match_time_us = (source_time_us - match_start_us) * match_rate`. build_query does this with clock set to match, and get_match_frames accepts source_id with log_times_us. Both work for Hoot logs too.
+Match time is seconds after auto starts on the video. `match_time_us = (source_time_us - match_start_us) * match_rate`. build_query does this with clock set to match. get_match_contact_sheet accepts source_id with log_start_us and log_stop_us, and get_match_frames accepts source_id with log_times_us. All of them work for Hoot logs too.
 
 ## 3. See what the robot did
 
@@ -52,7 +52,7 @@ SELECT * FROM moves LEFT JOIN shots USING (video_s) ORDER BY video_s LIMIT 200
 
 Note when it stopped, when it moved again and when it launched. A low `seen` is weak evidence. scout_teams has the fuel estimate and range.
 
-To look at a moment, use get_match_frames.
+To look at a moment, first call catalog with kind matches and the robot. If video_ranges_us is null for the match, there is no video to read. Otherwise scan the seconds around the moment with get_match_contact_sheet, then use get_match_frames for detail.
 
 ## 4. Check faults, builds and earlier matches
 

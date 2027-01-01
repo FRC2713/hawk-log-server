@@ -22,7 +22,7 @@ The [team page](https://frcscout.app/js/teampage.js) can use separate [season fi
 
 An uninterrupted export uses the measured auto-start frame and rational frame rate to estimate elapsed match microseconds. Missing start evidence, reported clock gaps or cuts can leave the whole match unaligned. Original frame indices remain available. Before comparing robot logs the agent must verify the attempt and align enable transitions independently.
 
-[Frame retrieval](../src/frames.rs) reads one downloaded or operator-supplied MP4 per match key. Its JSON timing file maps continuous intervals to video time. `POST /api/frames` and MCP `get_match_frames` share one implementation. FFmpeg seeks forward to a picture within 50 ms of each requested time and returns the observed presentation timestamp. Images are unavailable outside declared coverage. Back up video separately. Server backups include scouting data, while server-to-server log push covers robot logs only.
+[Frame retrieval](../src/frames.rs) reads one downloaded or operator-supplied MP4 per match key. Its JSON timing file maps continuous intervals to video time. `POST /api/frames` and MCP `get_match_frames` share one implementation. FFmpeg seeks forward to a picture within 50 ms of each requested time and returns the observed presentation timestamp. Images are unavailable outside declared coverage. MCP `get_match_contact_sheet` arranges frames from the same decoder in one image, and the MCP matches catalog lists the declared ranges. Back up video separately. Server backups include scouting data, while server-to-server log push covers robot logs only.
 
 ## Verification examples
 
