@@ -76,7 +76,7 @@ Use measured microseconds from auto start and from the beginning of the recordin
 [{"match_start_us":0,"match_stop_us":20000000,"video_start_us":5000000}]
 ~~~
 
-Request one to six images through MCP `get_match_frames` or POST the following JSON to `/api/frames`. The response includes the actual frame time. A timestamp outside the configured ranges returns a gap.
+Request one to six images through MCP `get_match_frames` or POST the following JSON to `/api/frames`. The response includes the actual frame time. A timestamp outside the configured ranges returns a gap. To scan an interval, MCP `get_match_contact_sheet` returns 2 to 16 evenly spaced frames in one labelled image. The MCP `catalog` tool lists the times with video for each match.
 
 ~~~json
 {"match_key":"2026new_qm33","match_times_us":[6000000,6250000]}
@@ -139,7 +139,7 @@ $env:HAWK_LOG_SUITE_PUBLIC_KEY = './suite-public-key.pem'
 
 Point a Streamable HTTP MCP client at /mcp, for example https://logs.example.org/mcp. Use OAuth discovery and PKCE with suite sign-in, or supply an Authorization bearer token. Locally the endpoint is http://127.0.0.1:8787/mcp. Native OAuth grants allow MCP and read-only Quack. Browser cookies alone cannot authorize MCP.
 
-The 14 tools cover scouting, video frames, robot and session discovery, catalogs, raw fields, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). Start with list_robots and discover. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Two tools write data. `pull_match_video` adds a recording and timing file. `knowledge_save` requires the previous text to prevent overwriting another person's edit. Per-user SQL history and reruns are omitted.
+The 15 tools cover scouting, video frames, robot and session discovery, catalogs, raw fields, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). Start with list_robots and discover. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Two tools write data. `pull_match_video` adds a recording and timing file. `knowledge_save` requires the previous text to prevent overwriting another person's edit. Per-user SQL history and reruns are omitted.
 
 ## Direct DuckDB clients
 

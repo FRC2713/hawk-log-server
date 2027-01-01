@@ -339,7 +339,7 @@ fn verify(file: &Path, dir: &Path, spans: &[Span]) -> Result<()> {
     let end = last.video_start_us + (last.match_stop_us - last.match_start_us);
     let deadline = Instant::now() + Duration::from_secs(20);
     for time in [first, (end - 100_000).max(last.video_start_us)] {
-        let (pts, _) = decode(file, dir, time, deadline)?.ok_or_else(unaligned)?;
+        let (pts, _) = decode(file, dir, time, None, deadline)?.ok_or_else(unaligned)?;
         if !(time..=time + 50_000).contains(&pts) || pts >= end {
             return Err(unaligned());
         }

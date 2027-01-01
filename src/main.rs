@@ -163,8 +163,8 @@ impl App {
             slots: Arc::new(Semaphore::new(usize::from(slots))),
             scout_pull: Arc::new(Semaphore::new(1)),
             video_pull: Arc::new(Semaphore::new(1)),
-            // Each FFmpeg decode uses two threads.
-            frame_slots: Arc::new(Semaphore::new(2)),
+            // Each FFmpeg decode uses two threads. A contact sheet takes every slot.
+            frame_slots: Arc::new(Semaphore::new(frames::DECODERS)),
             videos: db.video_dir().into(),
             db: Arc::new(Mutex::new(db)),
             auth,
@@ -645,10 +645,17 @@ impl App {
 }
 
 async fn acquire(slots: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
-    tokio::time::timeout(Duration::from_secs(5), slots.clone().acquire_owned())
-        .await
-        .map_err(|_| busy())?
-        .map_err(|_| busy())
+    acquire_many(slots, 1).await
+}
+
+async fn acquire_many(slots: &Arc<Semaphore>, count: u32) -> Result<OwnedSemaphorePermit> {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        slots.clone().acquire_many_owned(count),
+    )
+    .await
+    .map_err(|_| busy())?
+    .map_err(|_| busy())
 }
 
 fn busy() -> Error {
