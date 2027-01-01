@@ -224,14 +224,15 @@ async fn transport_requires_auth_and_exposes_guides() {
     assert_eq!(init["serverInfo"]["title"], "Hawk Log Server");
     let listed = rpc(&router, "tools/list", json!({})).await;
     let tools = listed["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
     assert!(tools.iter().any(|t| t["name"] == "pull_match_video"));
     assert!(tools.iter().any(|t| t["name"] == "get_match_frames"));
     assert!(tools.iter().any(|t| t["name"] == "get_match_contact_sheet"));
     for t in tools {
         assert_eq!(
             t["annotations"]["readOnlyHint"],
-            t["name"] != "knowledge_save" && t["name"] != "pull_match_video"
+            !["knowledge_save", "pull_match_video", "submit_feedback"]
+                .contains(&t["name"].as_str().unwrap())
         );
         assert_eq!(
             t["annotations"]["openWorldHint"],
@@ -397,6 +398,48 @@ async fn discovery_and_queries_use_native_catalog() {
     )
     .await;
     assert_eq!(mixed["error"]["code"], "invalid_arguments");
+}
+
+#[tokio::test]
+async fn feedback_is_saved_during_an_import_and_read_by_the_cli() {
+    use clap::Parser;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let auth = Auth::local(dir.path(), TOKEN).unwrap();
+    let app = App::new(db, auth, None).unwrap();
+    let _import = app.db.clone().try_lock_owned().unwrap();
+    let router = app.router("");
+    let report = json!({"kind":"bug","title":"Query fails","body":"SELECT 1","tool":"query"});
+    let saved = invoke(&router, "submit_feedback", report.clone()).await;
+    assert_eq!(saved["data"]["saved"], true, "{saved}");
+    let again = invoke(&router, "submit_feedback", report).await;
+    assert_eq!(again["data"]["id"], saved["data"]["id"]);
+    for bad in [
+        json!({"kind":"praise","title":"Title","body":"Body"}),
+        json!({"kind":"bug","title":"Title"}),
+        json!({"kind":"bug","title":"Title","body":"Body","severity":"high"}),
+    ] {
+        let refused = invoke(&router, "submit_feedback", bad).await;
+        assert_eq!(refused["error"]["code"], "invalid_arguments");
+    }
+
+    let cli = |data: &std::path::Path| {
+        crate::Options::try_parse_from([
+            "hawk-log-server",
+            "--data",
+            data.to_str().unwrap(),
+            "feedback",
+        ])
+        .unwrap()
+        .run_command()
+    };
+    let printed: Value = serde_json::from_str(&cli(dir.path()).unwrap().unwrap()).unwrap();
+    assert_eq!(printed.as_array().unwrap().len(), 1, "{printed}");
+    assert_eq!(printed[0]["id"], saved["data"]["id"]);
+    assert_eq!(printed[0]["kind"], "bug");
+    assert_eq!(printed[0]["body"], "SELECT 1");
+    let missing = cli(&dir.path().join("typo")).unwrap_err();
+    assert_eq!(missing.code, "invalid_directory");
 }
 
 #[tokio::test]

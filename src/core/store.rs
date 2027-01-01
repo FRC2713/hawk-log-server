@@ -1,5 +1,5 @@
 //! One DuckDB catalog for a laptop or central log server.
-use super::*;
+use super::{feedback::FeedbackStore, *};
 use duckdb::params;
 use sha2::{Digest, Sha256};
 use std::{
@@ -306,6 +306,10 @@ impl Store {
 
     pub fn video_dir(&self) -> PathBuf {
         self.originals.with_file_name("videos")
+    }
+
+    pub fn feedback(&self) -> FeedbackStore {
+        FeedbackStore::new(self.originals.parent().unwrap_or(Path::new("")))
     }
 
     pub fn reader(&self) -> Result<Reader> {

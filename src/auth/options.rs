@@ -21,19 +21,10 @@ pub struct Options {
     /// RSA public key of the suite gateway (PEM).
     #[arg(long, env = "HAWK_LOG_SUITE_PUBLIC_KEY", requires = "suite_issuer")]
     suite_public_key: Option<PathBuf>,
-    #[command(subcommand)]
-    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
-enum Command {
-    /// Manage team credentials without starting the server.
-    #[command(subcommand)]
-    Token(TokenCommand),
-}
-
-#[derive(Subcommand)]
-enum TokenCommand {
+pub enum TokenCommand {
     /// Create a personal token and display its secret once.
     Create {
         #[arg(long)]
@@ -46,6 +37,22 @@ enum TokenCommand {
         #[arg(long)]
         id: String,
     },
+}
+
+impl TokenCommand {
+    /// Run the command and return its JSON reply.
+    pub fn run(&self, root: &Path) -> Result<String> {
+        let library = AccessStore::open(root)?;
+        match self {
+            Self::Create { name } => serde_json::to_string(&library.create_token(name, None)?),
+            Self::List => serde_json::to_string(&library.tokens(None)?),
+            Self::Revoke { id } => {
+                library.revoke_token(id, None)?;
+                serde_json::to_string(&serde_json::json!({"revoked": id}))
+            }
+        }
+        .map_err(|e| Error::new("serialization", e))
+    }
 }
 
 impl Options {
@@ -83,25 +90,6 @@ impl Options {
 
     pub fn has_suite_config(&self) -> bool {
         self.public_url.is_some() && !self.local
-    }
-
-    pub fn handle_command(&self, root: &Path) -> Result<bool> {
-        let Some(Command::Token(command)) = &self.command else {
-            return Ok(false);
-        };
-        let library = AccessStore::open(root)?;
-        let reply = match command {
-            TokenCommand::Create { name } => {
-                serde_json::to_string(&library.create_token(name, None)?)
-            }
-            TokenCommand::List => serde_json::to_string(&library.tokens(None)?),
-            TokenCommand::Revoke { id } => {
-                library.revoke_token(id, None)?;
-                serde_json::to_string(&serde_json::json!({"revoked": id}))
-            }
-        };
-        println!("{}", reply.map_err(|e| Error::new("serialization", e))?);
-        Ok(true)
     }
 
     pub fn open(&self, root: &Path, port: u16) -> Result<Auth> {
@@ -199,14 +187,14 @@ mod tests {
             .unwrap()
         };
         let create = parse(&["token", "create", "--name", "Laptop"]);
-        assert!(create.auth.handle_command(&create.data).unwrap());
+        assert!(create.run_command().unwrap().is_some());
         let store = AccessStore::open(dir.path()).unwrap();
         let token = store.tokens(None).unwrap().pop().unwrap();
         assert_eq!(token.name, "Laptop");
         let list = parse(&["token", "list"]);
-        assert!(list.auth.handle_command(&list.data).unwrap());
+        assert!(list.run_command().unwrap().is_some());
         let revoke = parse(&["token", "revoke", "--id", &token.id]);
-        assert!(revoke.auth.handle_command(&revoke.data).unwrap());
+        assert!(revoke.run_command().unwrap().is_some());
         assert!(store.tokens(None).unwrap()[0].revoked_ms.is_some());
         assert!(!dir.path().join("logs.duckdb").exists());
     }

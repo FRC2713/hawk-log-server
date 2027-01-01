@@ -144,6 +144,14 @@ API to include the new prefix. The transfer, MCP and Quack paths stay the same.
 To replace the keys, run `sudo hawk-log-server-link --new-keys`, update both values
 in the suite and run its Deploy.
 
+To read the bug reports and suggestions that agents have sent, run this on the
+server. It prints JSON and works while the service is running:
+
+```sh
+sudo -u hawk-log-server /opt/hawk-log-server/current/hawk-log-server \
+  --data /var/lib/hawk-log-server/logs feedback
+```
+
 ## 6. Backups
 
 1. Create an R2 bucket, `hawk-log-server-backups`, and an R2 API token limited to it
@@ -159,7 +167,7 @@ in the suite and run its Deploy.
    ```
 
 The backup unit stops the writer while `--backup-to` verifies and copies
-the originals and writes a metadata manifest. It restarts the service before
+the originals and writes a manifest of their metadata and agent feedback. It restarts the service before
 uploading to R2, including after a failed snapshot if the server was running.
 Expect a brief outage during the local copy. Snapshot and upload run as
 `hawk-log-server`. Each snapshot shares immutable originals with earlier snapshots.

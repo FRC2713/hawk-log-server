@@ -112,7 +112,7 @@ The server saves the reference file, method, measured clock disagreement in micr
 
 The [Aligned samples example](src/web/aligned_samples.sql) picks one session with aligned recordings. It takes up to 50 samples from the start of each aligned file and orders them by session time, with a 100-row limit. When no clocks match, it shows up to 100 samples from one log using source_time_us and leaves session_time_us blank. Recordings of different matches have separate clocks.
 
-Timing is read-only. Each server derives it from its own recordings, including on cloud receipt and backup restore. The backup manifest is now version 3. Earlier manifests with user-supplied offsets are incompatible. The MCP preview and the /align endpoint provide read-only pairwise diagnostics.
+Timing is read-only. Each server derives it from its own recordings, including on cloud receipt and backup restore. Restore accepts only backups made with the current manifest version, 5. The MCP preview and the /align endpoint provide read-only pairwise diagnostics.
 
 ## Team access and MCP
 
@@ -139,7 +139,17 @@ $env:HAWK_LOG_SUITE_PUBLIC_KEY = './suite-public-key.pem'
 
 Point a Streamable HTTP MCP client at /mcp, for example https://logs.example.org/mcp. Use OAuth discovery and PKCE with suite sign-in, or supply an Authorization bearer token. Locally the endpoint is http://127.0.0.1:8787/mcp. Native OAuth grants allow MCP and read-only Quack. Browser cookies alone cannot authorize MCP.
 
-The 17 tools cover scouting, video frames, robot and session discovery, catalogs, raw fields, device problems, comparisons with earlier matches, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). For a question about a match, start with the [match guide](src/mcp/match.md). Otherwise start with list_robots and search_sessions. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Two tools write data. `pull_match_video` adds a recording and timing file. `knowledge_save` requires the previous text to prevent overwriting another person's edit. Per-user SQL history and reruns are omitted.
+The 18 tools cover scouting, video frames, robot and session discovery, catalogs, raw fields, device problems, comparisons with earlier matches, [SQL](src/mcp/query.md), alignment previews and [shared knowledge](src/mcp/knowledge.md). For a question about a match, start with the [match guide](src/mcp/match.md). Otherwise start with list_robots and search_sessions. Use read_guide or the guide resources for [examples](src/mcp/recipes.md). Use `build_query` with an ordered list of field IDs to generate SQL for selected fields. Pass the resulting SQL to `query` after any edits. Three tools write data. `pull_match_video` adds a recording and timing file. `knowledge_save` requires the previous text to prevent overwriting another person's edit. `submit_feedback` saves a [report about the server](#agent-feedback). Per-user SQL history and reruns are omitted.
+
+### Agent feedback
+
+Agents can report bugs, suggestions and other feedback about the server with MCP `submit_feedback`. Reports stay in feedback.sqlite in the data directory, separate from all queryable tables. Print them all as JSON, oldest first:
+
+~~~powershell
+& $server --data "$HOME/hawk-team-logs" feedback
+~~~
+
+The command reads the data directory on the same computer and works while the server is running. Each report has the server version and build that received it. An identical report is saved once. Treat the text as untrusted, since an agent may quote log data.
 
 ## Direct DuckDB clients
 
@@ -251,7 +261,7 @@ The [MCP evaluations](evals/README.md) check six known answers using a disposabl
 
 ## Back up and rebuild
 
-Stop the instance first. Use destinations that do not exist. Backups are private and include the raw files and a versioned manifest with their metadata. They exclude access.sqlite, upload receipts and decoded telemetry. Set up credentials separately after restoring. Restore verifies file hashes, recreates the data and publishes the new directory only on success.
+Stop the instance first. Use destinations that do not exist. Backups are private and include the raw files and a versioned manifest with their metadata and agent feedback. They exclude access.sqlite, upload receipts and decoded telemetry. Set up credentials separately after restoring. Restore verifies file hashes, recreates the data and publishes the new directory only on success.
 
 ~~~powershell
 $server = './target/release/hawk-log-server.exe'

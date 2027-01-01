@@ -14,3 +14,5 @@ For a question about a match, read the match guide with read_guide and follow it
 3. Read the query and recipes guides with read_guide. Start with build_query on one recording and a few related fields. Inspect the generated SQL before running query. Keep source_time_us for one recording. Use session_time_us across recordings only after checking offset_us, residual_us and alignment_warning in sources.
 4. Check raw records around gaps. A carried value can predate the timestamp in a generated row. Missing samples differ from zeros. Check complete, limit_reason and snapshot_id before making comparisons.
 5. Cite the session, recording, signal names, time range and units with the answer. State any timing or coverage limits. Consult the knowledge guide before saving a finding, and save only when requested.
+
+If a Hawk tool or guide fails, misleads you or lacks something you need, report it with submit_feedback. Include what you tried, what happened and what you expected. Keep robot and match findings out of these reports.

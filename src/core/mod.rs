@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub mod access;
+pub mod feedback;
 pub mod query;
 pub mod store;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -144,6 +145,11 @@ impl From<hoot_polars::HootError> for Error {
     }
 }
 pub const DATABASE_FILE: &str = "logs.duckdb";
+/// The commit a release build came from.
+pub const REVISION: &str = match option_env!("HAWK_LOG_REVISION") {
+    Some(revision) => revision,
+    None => "unknown",
+};
 
 /// Reject backup and unrelated library directories before creating any files.
 fn check_data_directory(root: &Path) -> Result<()> {

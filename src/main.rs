@@ -5,6 +5,7 @@ mod mcp;
 
 use crate::core::{
     Error, Result,
+    feedback::FeedbackStore,
     store::{
         DatabaseOptions, Entry, MAX_METADATA, MAX_QUACK_CONNECTIONS, MAX_UPLOAD, Metadata,
         QuackOptions, Reader, Remote, Store, Upload,
@@ -18,7 +19,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
@@ -99,9 +100,46 @@ struct Options {
     /// Rebuild a new data directory from an existing backup, then exit.
     #[arg(long)]
     restore_from: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// Commands that run instead of the server, including while it is running.
+#[derive(Subcommand)]
+enum Command {
+    /// Manage team credentials without starting the server.
+    #[command(subcommand)]
+    Token(auth::TokenCommand),
+    /// Print all feedback from agents as JSON, oldest first.
+    Feedback,
 }
 
 impl Options {
+    /// The reply to print when a command was given instead of starting the server.
+    fn run_command(&self) -> Result<Option<String>> {
+        match &self.command {
+            None => Ok(None),
+            Some(Command::Token(command)) => command.run(&self.data).map(Some),
+            Some(Command::Feedback) => {
+                self.check_database()?;
+                let reports = FeedbackStore::new(&self.data).reports()?;
+                serde_json::to_string_pretty(&reports)
+                    .map(Some)
+                    .map_err(|e| Error::new("serialization", e))
+            }
+        }
+    }
+
+    fn check_database(&self) -> Result<()> {
+        if self.data.join(core::DATABASE_FILE).is_file() {
+            return Ok(());
+        }
+        Err(Error::new(
+            "invalid_directory",
+            "No server database in the selected directory.",
+        ))
+    }
+
     fn team_address(&self) -> Result<Option<Ipv4Addr>> {
         if self.bind == Ipv4Addr::LOCALHOST {
             return Ok(None);
@@ -139,6 +177,7 @@ struct App {
     video_pull: Arc<Semaphore>,
     frame_slots: Arc<Semaphore>,
     videos: Arc<Path>,
+    feedback: FeedbackStore,
     cloud: Option<Arc<Remote>>,
     auth: auth::Auth,
 }
@@ -166,6 +205,7 @@ impl App {
             // Each FFmpeg decode uses two threads. A contact sheet takes every slot.
             frame_slots: Arc::new(Semaphore::new(frames::DECODERS)),
             videos: db.video_dir().into(),
+            feedback: db.feedback(),
             db: Arc::new(Mutex::new(db)),
             auth,
             cloud: cloud.map(Arc::new),
@@ -253,7 +293,8 @@ fn asset(kind: &'static str, body: impl IntoResponse) -> impl IntoResponse {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
-    if options.auth.handle_command(&options.data)? {
+    if let Some(reply) = options.run_command()? {
+        println!("{reply}");
         return Ok(());
     }
     let database = options.database();
@@ -264,13 +305,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if let Some(to) = options.backup_to {
-        if !options.data.join(core::DATABASE_FILE).is_file() {
-            return Err("No server database in the selected directory.".into());
-        }
+    if let Some(to) = &options.backup_to {
+        options.check_database()?;
         println!(
             "Backed up {} logs.",
-            Store::open_with_options(&options.data, database)?.backup(&to)?
+            Store::open_with_options(&options.data, database)?.backup(to)?
         );
         return Ok(());
     }

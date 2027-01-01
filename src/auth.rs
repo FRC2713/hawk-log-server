@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-pub use options::Options;
+pub use options::{Options, TokenCommand};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -120,8 +120,7 @@ impl Auth {
 /// Answers once the server is listening with its library open. The revision is the
 /// commit a release build came from, so a deployment can confirm what's running.
 async fn health() -> Response {
-    let revision = option_env!("HAWK_LOG_REVISION").unwrap_or("unknown");
-    Json(json!({"status": "ok", "revision": revision})).into_response()
+    Json(json!({"status": "ok", "revision": crate::core::REVISION})).into_response()
 }
 /// Run quick access-store work (tokens, OAuth clients) on a blocking thread.
 async fn access<T: Send + 'static>(

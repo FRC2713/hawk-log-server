@@ -13,6 +13,7 @@ struct Manifest {
     scouting: Vec<String>,
     /// Robot ID and text.
     robot_notes: Vec<(String, String)>,
+    feedback: Vec<feedback::Report>,
 }
 
 pub(super) fn read_original(originals: &Path, entry: &Entry) -> Result<Vec<u8>> {
@@ -88,10 +89,11 @@ impl Store {
             serde_json::to_writer(
                 &file,
                 &Manifest {
-                    version: 4,
+                    version: 5,
                     entries,
                     scouting,
                     robot_notes,
+                    feedback: self.feedback().reports()?,
                 },
             )
             .map_err(|e| Error::new("backup", e))?;
@@ -113,7 +115,7 @@ impl Store {
         let file = File::open(backup.join("manifest.json"))?;
         let manifest: Manifest = serde_json::from_reader(BufReader::new(file))
             .map_err(|e| Error::new("invalid_backup", e))?;
-        if manifest.version != 4 {
+        if manifest.version != 5 {
             return Err(Error::new("invalid_backup", "Unsupported backup version."));
         }
         publish(target, |dir| {
@@ -152,6 +154,7 @@ impl Store {
             for (robot, body) in manifest.robot_notes {
                 db.save_robot_notes(&robot, "", &body)?;
             }
+            db.feedback().restore(&manifest.feedback)?;
             Ok(count)
         })
     }

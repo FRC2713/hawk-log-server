@@ -368,7 +368,7 @@ async fn authorize_page(
         StatusCode::OK,
         "Allow access to Hawk Log Server",
         &format!(
-            r#"<p><strong>{client}</strong> wants to read and query the team's robot telemetry and save knowledge notes, as {subject}.</p>
+            r#"<p><strong>{client}</strong> wants to read and query the team's robot telemetry, save knowledge notes and send feedback about this server, as {subject}.</p>
 <p class="muted">You'll go back to {host}. You can remove access by disconnecting the app.</p>
 <div class="row"><form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{consent}"><button class="primary" name="decision" value="allow">Allow</button></form>
 <form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{consent}"><button name="decision" value="cancel">Cancel</button></form></div>"#,
