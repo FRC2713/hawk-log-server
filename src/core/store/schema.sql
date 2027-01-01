@@ -73,7 +73,7 @@ SELECT f.source_id, f.sha256, r.robot, s.session, f.filename, f.format, a.offset
        r.team, r.season, s.session_date,
        coalesce(h.source_label, f.format) AS source_label,
        a.reference_source_id, a.method AS alignment_method, a.residual_us, a.warning AS alignment_warning,
-       d.decoder, d.decoder_revision, d.decoded_at, d.declarations,
+       d.decoder, d.decoder_revision, d.decoded_at::VARCHAR AS decoded_at, d.declarations,
        d.raw_frames, d.unsupported_frames, d.out_of_order_frames, d.recovered_tail
 FROM source_files f
 LEFT JOIN import_diagnostics d USING(source_id)

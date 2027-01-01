@@ -161,7 +161,7 @@ def check_answers(port, token):
         post('/api/logs?' + params, wpilog(values))
 
     robot, = [row[0] for row in tool('list_robots') if row[1] == 'Hawk 2026']
-    sources = {row[1]: row[4] for row in tool('discover', robot=robot)}
+    sources = {row[1]: row[4] for row in tool('catalog', kind='sources', robot=robot)}
     q12, q27 = sources['Qual 12'], sources['Qual 27']
     shooter, = tool('find_fields', robot=robot, text='shooter speed')
     if shooter[0] != '/Flywheel/VelocityRPS':

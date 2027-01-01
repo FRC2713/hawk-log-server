@@ -537,7 +537,8 @@ fn aligned_example_uses_one_clock_until_a_pair_is_available() {
     };
     let built = pair(field("b.wpilog", flag)).unwrap();
     assert_eq!(built.clock, "session_time_us");
-    assert_eq!(built.columns, [flag.to_owned(), format!("{flag}_2")]);
+    let names: Vec<_> = built.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, [flag, &format!("{flag}_2")]);
     let paired = reader.query(&built.sql).unwrap();
     assert_eq!(paired.rows.len(), 100);
     assert_eq!(paired.rows[0][0], aligned[50][4]);

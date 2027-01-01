@@ -79,6 +79,8 @@ async fn video_frames_do_not_use_query_slots() {
     assert_eq!(result["error"]["code"], "video_not_available");
 }
 
+mod match_guide;
+
 async fn rpc(router: &Router, method: &str, params: Value) -> Value {
     let request = json!({"jsonrpc":"2.0","id":"check","method":method,"params":params});
     let response = router
@@ -193,7 +195,9 @@ async fn discovery_and_queries_use_native_catalog() {
     let robots = invoke(&router, "list_robots", json!({})).await;
     let robot = &robots["data"]["rows"][0][0];
     assert_eq!(robots["data"]["rows"][0][1], "Test", "{robots}");
-    let discovery = invoke(&router, "discover", json!({"robot":robot})).await;
+    let sessions = invoke(&router, "search_sessions", json!({"text":""})).await;
+    let session = &sessions["data"]["rows"][0][1];
+    let discovery = invoke(&router, "discover", json!({"session_id":session})).await;
     let source = discovery["data"]["rows"][0][4].as_str().unwrap();
     assert_eq!(discovery["data"]["rows"][0][10], "2026txfor");
     assert_eq!(discovery["data"]["rows"][0][11], "Simulation");
@@ -216,24 +220,33 @@ async fn discovery_and_queries_use_native_catalog() {
         assert!(catalog["data"]["rows"][0].is_array(), "{kind}: {catalog}");
     }
     let guide = guide("recipes").unwrap().replace('\r', "");
-    let mut queries = guide
-        .split("```sql\n")
-        .skip(1)
-        .map(|s| s.split("```").next().unwrap().replace("SOURCE", source));
+    let mut queries = guide.split("```sql\n").skip(1).map(|s| {
+        s.split("```")
+            .next()
+            .unwrap()
+            .replace("SOURCE", source)
+            .replace("OFFSET_US", "0")
+            .replace("START_US", "0")
+            .replace("STOP_US", "100000000")
+    });
     let declarations = invoke(&router, "query", json!({"sql":queries.next().unwrap()})).await;
     let field = declarations["data"]["rows"][0][0].as_str().unwrap();
     let mut results = Vec::new();
-    for sql in queries.by_ref().take(4) {
+    for sql in queries.by_ref().take(7) {
         let data = invoke(&router, "query", json!({"sql":sql.replace("FIELD",field)})).await;
         assert_eq!(data["data"]["complete"], true, "{data}");
         results.push(data["data"]["rows"].clone());
     }
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 7);
     assert_eq!(results[0][0][3], 1.0);
     assert_eq!(results[0][1][3], 2.0);
     assert_eq!(results[1], json!([]));
     assert_eq!(results[2][0][0], 0.0);
-    assert_eq!(results[3], json!([["TXFOR_Q1.hoot", source, false]]));
+    assert_eq!(results[3][0][1], 1.0);
+    assert_eq!(results[3][1][1], 2.0);
+    assert_eq!(results[4], json!([]));
+    assert_eq!(results[5], json!([]));
+    assert_eq!(results[6], json!([["TXFOR_Q1.hoot", source, false]]));
     let summary = queries.next().unwrap();
     assert!(queries.next().is_none());
 
@@ -271,7 +284,13 @@ async fn discovery_and_queries_use_native_catalog() {
     )
     .await;
     assert_eq!(built["data"]["clock"], "source_time_us", "{built}");
-    assert_eq!(built["data"]["columns"], json!(["Current", "Voltage"]));
+    assert_eq!(
+        built["data"]["columns"],
+        json!([
+            {"name":"Current","declared_type":"double","unit":null},
+            {"name":"Voltage","declared_type":"double","unit":null}
+        ])
+    );
     let sql = built["data"]["sql"].as_str().unwrap();
     let preview = invoke(&router, "query", json!({"sql":sql})).await;
     assert_eq!(

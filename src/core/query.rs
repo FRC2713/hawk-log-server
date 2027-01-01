@@ -24,9 +24,9 @@ pub struct QueryResult {
 }
 
 /// Closed capability list: no extension mutation helpers or dynamic SQL evaluators.
-const FUNCTIONS: &str = "count sum avg min max first last any_value arg_min arg_max median quantile quantile_cont quantile_disc stddev stddev_pop stddev_samp variance var_pop var_samp corr covar_pop covar_samp bool_and bool_or bit_and bit_or string_agg list array_agg row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value nth_value abs sign round floor ceil ceiling trunc sqrt cbrt pow power exp ln log log10 sin cos tan asin acos atan atan2 pi degrees radians greatest least coalesce ifnull nullif if concat concat_ws lower upper length char_length octet_length substring substr left right trim ltrim rtrim replace starts_with ends_with contains split_part string_split regexp_matches regexp_replace regexp_extract list_value list_extract list_length array_length list_sum list_avg list_min list_max list_sort list_reverse list_distinct list_contains list_concat list_slice list_position list_append list_prepend array_to_string range generate_series unnest encode decode hex unhex to_base64 from_base64 typeof isfinite isinf isnan json_extract json_extract_string json_keys json_array_length json_type";
+const FUNCTIONS: &str = "count count_if sum avg min max first last any_value arg_min arg_max min_by max_by median quantile quantile_cont quantile_disc approx_quantile stddev stddev_pop stddev_samp variance var_pop var_samp corr covar_pop covar_samp regr_slope regr_intercept regr_r2 bool_and bool_or bit_and bit_or string_agg list array_agg row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value nth_value abs sign mod round floor ceil ceiling trunc sqrt cbrt pow power exp ln log log10 sin cos tan asin acos atan atan2 pi degrees radians greatest least coalesce ifnull nullif if concat concat_ws lower upper length len char_length octet_length substring substr left right trim ltrim rtrim replace starts_with ends_with contains split_part string_split regexp_matches regexp_replace regexp_extract list_value list_extract list_length array_length list_sum list_avg list_min list_max list_sort list_reverse list_distinct list_contains list_concat list_slice list_position list_append list_prepend array_to_string range generate_series unnest encode decode hex unhex base64 to_base64 from_base64 typeof isfinite isinf isnan json_extract json_extract_string json_keys json_array_length json_type";
 /// Names DuckDB's parser gives to operators and SQL syntax such as `LIKE`, `EXTRACT` and `INTERVAL`.
-const SYNTAX: &str = "+ - * / // % ^ ** || & | << >> ~ @ ^@ ~~ !~~ ~~* !~~* ~~~ like_escape not_like_escape ilike_escape not_ilike_escape regexp_full_match count_star date_part overlay position row map struct_pack struct_extract to_years to_months to_days to_hours to_minutes to_seconds to_milliseconds to_microseconds to_weeks to_quarters";
+const SYNTAX: &str = "+ - * / // % ^ ** || & | << >> ~ @ ^@ ~~ !~~ ~~* !~~* ~~~ ->> like_escape not_like_escape ilike_escape not_ilike_escape regexp_full_match count_star date_part overlay position row map struct_pack struct_extract to_years to_months to_days to_hours to_minutes to_seconds to_milliseconds to_microseconds to_weeks to_quarters";
 const CLASSES: &str = "BETWEEN CASE CAST COLLATE COLUMN_REF COMPARISON CONJUNCTION CONSTANT FUNCTION OPERATOR STAR SUBQUERY TYPE WINDOW POSITIONAL_REFERENCE PARAMETER";
 const NODES: &str = "SELECT_NODE SET_OPERATION_NODE RECURSIVE_CTE_NODE BASE_TABLE EMPTY JOIN SUBQUERY TABLE_FUNCTION EXPRESSION_LIST PIVOT
 DISTINCT_MODIFIER LIMIT_MODIFIER LIMIT_PERCENT_MODIFIER ORDER_MODIFIER ORDER_DEFAULT ASCENDING DESCENDING
@@ -204,9 +204,17 @@ fn node(node: &Frame, extra: &str) -> Result<()> {
         .filter(|c| !listed(CLASSES, c))
         .or(kind.filter(|k| !listed(NODES, k)))
     {
-        return Err(violation(format!(
-            "{name} is not supported in analytical queries"
-        )));
+        return Err(match name {
+            "SHOW_REF" => Error::new(
+                "invalid_sql",
+                "DESCRIBE and SHOW aren't available. List columns with SELECT column_name, data_type FROM information_schema.columns WHERE table_name='records'.",
+            ),
+            "LAMBDA" => Error::new(
+                "invalid_sql",
+                "Lambdas and the -> operator aren't available. For JSON, use ->> or json_extract.",
+            ),
+            _ => violation(format!("{name} is not supported in analytical queries")),
+        });
     }
     if class.is_some() && kind.is_none() {
         return Err(violation("The query uses unsupported syntax"));
@@ -222,12 +230,14 @@ fn node(node: &Frame, extra: &str) -> Result<()> {
             .get("function_name")
             .ok_or_else(|| violation("The query uses unsupported syntax"))?
             .to_ascii_lowercase();
-        if !unqualified()
-            || !(listed(FUNCTIONS, &name) || listed(SYNTAX, &name) || listed(extra, &name))
-        {
-            return Err(violation(format!(
-                "Function {name} is outside the supported analytical capabilities"
-            )));
+        if !(listed(FUNCTIONS, &name) || listed(SYNTAX, &name) || listed(extra, &name)) {
+            return Err(Error::new(
+                "unsupported_function",
+                format!("{name} isn't available. Allowed functions: {FUNCTIONS}"),
+            ));
+        }
+        if !unqualified() {
+            return Err(violation(format!("Call {name} without a schema name")));
         }
     }
     if class == Some("TYPE") && !unqualified() {
@@ -260,7 +270,7 @@ pub fn encode(value: Value) -> Result<Json> {
         _ => {
             return Err(Error::new(
                 "unsupported_result_type",
-                "Cast this output to a supported scalar or list type",
+                "Cast this output to VARCHAR, a number or a list",
             ));
         }
     })
@@ -288,13 +298,9 @@ pub(crate) fn execute(
     c.check()?;
     let watchdog = InterruptGuard::start(conn, c)?;
     let result = (|| -> Result<QueryResult> {
-        let prepared = conn.prepare(sql);
-        let mut stmt = prepared.map_err(|e| {
-            Error::new(
-                "invalid_sql",
-                format!("{e}\nCheck the table and column names in the current catalog."),
-            )
-        })?;
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| Error::new("invalid_sql", e))?;
         // duckdb-rs 1.20000.1: stream_arrow executes the statement with
         // duckdb_execute_prepared_streaming. Dropping its unconsumed handle
         // leaves the result on Statement; raw_query only creates Rows over
@@ -372,7 +378,14 @@ pub(crate) fn execute(
                 break;
             }
             let values = (0..output.columns.len())
-                .map(|i| encode(row.get::<_, Value>(i)?))
+                .map(|i| {
+                    encode(row.get::<_, Value>(i)?).map_err(|mut e| {
+                        let column = &output.columns[i];
+                        e.message =
+                            format!("{} is {}. {}.", column.name, column.logical_type, e.message);
+                        e
+                    })
+                })
                 .collect::<Result<Vec<_>>>()?;
             let bytes = serde_json::to_vec(&values)
                 .map_err(|e| Error::new("serialization", e))?
@@ -434,6 +447,8 @@ mod tests {
             "SELECT * EXCLUDE (a) FROM a JOIN b USING(x) LEFT JOIN c ON true CROSS JOIN d",
             "SELECT * FROM range(3)",
             "SELECT ?",
+            "SELECT approx_quantile(x,0.95), min_by(x,t), max_by(x,t), count_if(x>1), regr_slope(x,t), regr_intercept(x,t), regr_r2(x,t) FROM s",
+            "SELECT mod(a,2), len(b), base64(c), j->>'$.a' FROM t",
             &deep_sum,
         ] {
             assert!(validate(sql).is_ok(), "{sql}: {:?}", validate(sql));
@@ -498,6 +513,14 @@ mod tests {
             validate("SELECT 1; SELECT 2").unwrap_err().code,
             "read_only_violation"
         );
+        let blocked = validate("SELECT getenv('PATH')").unwrap_err();
+        assert_eq!(blocked.code, "unsupported_function");
+        assert!(blocked.message.starts_with("getenv isn't available."));
+        assert!(blocked.message.contains("quantile_cont"));
+        let describe = validate("DESCRIBE sources").unwrap_err();
+        assert!(describe.message.contains("information_schema.columns"));
+        let arrow = validate("SELECT j->'$.a' FROM t").unwrap_err();
+        assert!(arrow.message.contains("json_extract"));
         assert_eq!(validate("SELEC 1").unwrap_err().code, "invalid_sql");
         assert_eq!(
             validate(&"x".repeat(MAX_SQL_BYTES + 1)).unwrap_err().code,

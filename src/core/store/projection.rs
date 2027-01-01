@@ -32,8 +32,16 @@ fn default_carry() -> bool {
 pub struct BuiltQuery {
     pub sql: String,
     pub clock: &'static str,
-    pub columns: Vec<String>,
+    pub columns: Vec<BuiltColumn>,
     pub snapshot_id: String,
+}
+
+/// A value column of the generated SQL. The unit is null when the log states none.
+#[derive(Serialize)]
+pub struct BuiltColumn {
+    pub name: String,
+    pub declared_type: String,
+    pub unit: Option<String>,
 }
 
 struct Signal {
@@ -42,6 +50,7 @@ struct Signal {
     aligned: bool,
     name: String,
     kind: String,
+    unit: Option<String>,
 }
 
 impl Reader {
@@ -63,7 +72,7 @@ impl Reader {
         let tx = self.conn.unchecked_transaction()?;
         let version: i64 = tx.query_row("SELECT revision FROM server_state", [], |r| r.get(0))?;
         let mut stmt = tx.prepare(
-            "SELECT f.source_id, s.session_id, s.offset_us IS NOT NULL, f.name, f.declared_type
+            "SELECT f.source_id, s.session_id, s.offset_us IS NOT NULL, f.name, f.declared_type, f.metadata
              FROM fields f JOIN sources s USING (source_id) WHERE f.field_id = ?",
         )?;
         let mut signals = Vec::new();
@@ -76,13 +85,14 @@ impl Reader {
                         aligned: r.get(2)?,
                         name: r.get(3)?,
                         kind: r.get(4)?,
+                        unit: r.get::<_, Option<String>>(5)?.and_then(|m| unit(&m)),
                     })
                 })
                 .optional()?
                 .ok_or_else(|| {
                     Error::new(
                         "not_found",
-                        "Field not found. Refresh the library and choose the fields again.",
+                        format!("No field has ID '{id}'. Look up field_id in the fields table."),
                     )
                 })?;
             signals.push(signal);
@@ -146,7 +156,11 @@ impl Reader {
             } else {
                 projection.push(format!("{col} AS {alias}"));
             }
-            columns.push(name);
+            columns.push(BuiltColumn {
+                name,
+                declared_type: signal.kind.clone(),
+                unit: signal.unit.clone(),
+            });
         }
         let mut tail = String::new();
         if window {
@@ -170,6 +184,16 @@ impl Reader {
             snapshot_id: version.to_string(),
         })
     }
+}
+
+/// WPILogs state `unit` and Hoot logs state `units`. Other metadata can be any text.
+fn unit(metadata: &str) -> Option<String> {
+    let metadata: serde_json::Value = serde_json::from_str(metadata).ok()?;
+    ["unit", "units"]
+        .iter()
+        .find_map(|key| metadata[key].as_str())
+        .filter(|unit| !unit.is_empty())
+        .map(str::to_owned)
 }
 
 // Aliases are local to the query. DuckDB compares identifiers case-insensitively.
