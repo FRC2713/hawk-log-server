@@ -212,6 +212,7 @@ impl App {
             .route("/console.css", get(async || asset("text/css", include_str!("web/console.css"))))
             .route("/console.js", get(async || asset("text/javascript", include_str!("web/console.js"))))
             .route("/preview.mjs", get(async || asset("text/javascript", include_str!("web/preview.mjs"))))
+            .route("/match_links.mjs", get(async || asset("text/javascript", include_str!("web/match_links.mjs"))))
             .route("/match_imports.mjs", get(async || asset("text/javascript", include_str!("web/match_imports.mjs"))))
             .route("/logs.js", get(move || {
                 let script = script.clone();
@@ -712,6 +713,9 @@ fn reply<T: Serialize>(result: Result<T>) -> Response {
 #[cfg(test)]
 #[path = "../tests/common/fixture.rs"]
 mod fixture;
+#[cfg(test)]
+#[path = "../tests/common/match_fixture.rs"]
+mod match_fixture;
 #[cfg(test)]
 mod tests;
 

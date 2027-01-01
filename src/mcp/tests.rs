@@ -204,7 +204,7 @@ async fn discovery_and_queries_use_native_catalog() {
     let by_event = invoke(&router, "search_sessions", json!({"text":"2026TXFOR"})).await;
     assert_eq!(by_event["data"]["rows"][0][2], "Coach's test");
     let fields = invoke(&router, "find_fields", json!({"robot":robot,"text":"X"})).await;
-    assert_eq!(fields["data"]["rows"][0][0], "x", "{fields}");
+    assert_eq!(fields["data"]["rows"][0][1], "x", "{fields}");
     let summary = invoke(
         &router,
         "query",
@@ -215,7 +215,7 @@ async fn discovery_and_queries_use_native_catalog() {
         summary["data"]["rows"],
         json!([["2026txfor", "2", 1.0, 2.0]])
     );
-    for kind in ["robots", "sessions", "sources", "fields", "alignments"] {
+    for kind in ["robots", "sessions", "sources", "alignments"] {
         let catalog = invoke(&router, "catalog", json!({"kind":kind,"robot":robot})).await;
         assert!(catalog["data"]["rows"][0].is_array(), "{kind}: {catalog}");
     }
@@ -384,16 +384,16 @@ fn field_search_ranks_direct_matches_and_scopes_synonyms_by_robot() {
         .unwrap()
         .to_owned();
     let search = |text| {
-        r.query(&field_query(&robot, text, 20).unwrap())
+        r.query(&field_query(FieldScope::Robot(&robot), text, 20).unwrap())
             .unwrap()
             .rows
     };
     let rows = search("SHOOTER speed");
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0][0], "ShooterSpeed");
-    assert_eq!(rows[1][0], "FlywheelVelocityRPS");
-    assert_eq!(search("lift temperature")[0][0], "ElevatorTemp");
-    assert_eq!(search("wheelVel")[0][0], "FlywheelVelocityRPS");
+    assert_eq!(rows[0][1], "ShooterSpeed");
+    assert_eq!(rows[1][1], "FlywheelVelocityRPS");
+    assert_eq!(search("lift temperature")[0][1], "ElevatorTemp");
+    assert_eq!(search("wheelVel")[0][1], "FlywheelVelocityRPS");
     assert!(search("pivot").is_empty());
     assert!(search("shooter height").is_empty());
     assert!(search("x'").is_empty());

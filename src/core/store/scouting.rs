@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Cursor};
 
 mod missing;
+pub(super) use missing::named_match;
 
 pub(super) const MAX_FILE: usize = 16 * 1024 * 1024;
 
@@ -266,7 +267,13 @@ impl Store {
             return Err(invalid());
         }
         if rebuild {
-            for table in ["scouting_tracks", "scouting_events", "scouting_teams"] {
+            for table in [
+                "scouting_tracks",
+                "scouting_events",
+                "scouting_teams",
+                "scouting_clock",
+                "scouting_timing",
+            ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE sha256=?"), [&hash])?;
             }
         } else {
@@ -276,6 +283,8 @@ impl Store {
             )?;
         }
         project(&tx, &hash, &m, &f, count)?;
+        project_clock(&tx, &hash, &m, &f, count)?;
+        match_link::recompute_match(&tx, key, &hash)?;
         tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
         let active: bool = tx.query_row(
             "SELECT sha256=? FROM scout_matches WHERE match_key=?",
@@ -336,16 +345,67 @@ pub fn has_clock_breaks(m: &Value) -> bool {
     .any(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
 }
 
-// Preserve the original frame indices. Never interpolate through known cuts or missing footage.
-fn project(conn: &Connection, hash: &str, m: &Value, f: &Value, count: i64) -> Result<()> {
-    let start = m["events"]["match_start"].as_i64();
+/// Match time of an analysis frame. Never interpolate through known cuts or missing footage.
+fn match_clock(m: &Value, count: i64) -> Result<impl Fn(i64) -> Option<i64>> {
     let rate = frame_rate(m)?;
-    let uncertain = has_clock_breaks(m);
-    let time = |frame: i64| {
-        start
-            .filter(|s| !uncertain && (0..count).contains(s))
-            .map(|s| ((frame - s) as f64 * 1e6 / rate).round() as i64)
-    };
+    let start = m["events"]["match_start"]
+        .as_i64()
+        .filter(|s| (0..count).contains(s) && !has_clock_breaks(m));
+    Ok(move |frame| start.map(|s| ((frame - s) as f64 * 1e6 / rate).round() as i64))
+}
+
+fn project_clock(conn: &Connection, hash: &str, m: &Value, f: &Value, count: i64) -> Result<()> {
+    let time = match_clock(m, count)?;
+    let event = |name: &str| m["events"][name].as_i64();
+    conn.execute(
+        "INSERT INTO scouting_timing VALUES (?,?,?,?,?,?,?,?,?)",
+        params![
+            hash,
+            frame_rate(m)?,
+            m["fps_source"].as_str(),
+            event("match_start"),
+            event("auto_end"),
+            event("teleop_start"),
+            event("match_end"),
+            m["tba"]["time"].as_i64().and_then(event::epoch_us),
+            has_clock_breaks(m)
+        ],
+    )?;
+    // Some exports have no timer. Links then use robot speed instead.
+    let mut clock = conn.appender("scouting_clock")?;
+    for change in f["overlay"]["timer_s"].as_array().into_iter().flatten() {
+        if let Some(frame) = change[0].as_i64().filter(|v| (0..=count).contains(v)) {
+            let shown = change[1].as_i64().and_then(|s| i32::try_from(s).ok());
+            clock.append_row(params![hash, frame, time(frame), shown])?;
+        }
+    }
+    clock.flush()?;
+    Ok(())
+}
+
+/// Read one export at a time. Together, their JSON can exceed the memory limit.
+pub(super) fn fill_clocks(conn: &Connection) -> Result<()> {
+    let hashes = conn
+        .prepare("SELECT sha256 FROM scouting_exports ANTI JOIN scouting_timing USING(sha256)")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<duckdb::Result<Vec<_>>>()?;
+    for hash in hashes {
+        let (meta, frames): (String, String) = conn.query_row(
+            "SELECT meta_json, frames_json FROM scouting_exports WHERE sha256=?",
+            [&hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let m: Value = serde_json::from_str(&meta).map_err(|_| invalid())?;
+        let f: Value = serde_json::from_str(&frames).map_err(|_| invalid())?;
+        let count = m["frames"].as_i64().ok_or_else(invalid)?;
+        project_clock(conn, &hash, &m, &f, count)?;
+    }
+    Ok(())
+}
+
+// Preserve the original frame indices.
+fn project(conn: &Connection, hash: &str, m: &Value, f: &Value, count: i64) -> Result<()> {
+    let time = match_clock(m, count)?;
     let summaries = m["tables"]["scouting_summary"]
         .as_array()
         .ok_or_else(invalid)?;

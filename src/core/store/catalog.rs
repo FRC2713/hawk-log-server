@@ -3,8 +3,8 @@
 //! Timing is derived locally and is never part of the editable metadata.
 //! The caller wraps each write and its conflict checks in one transaction.
 use super::{
-    Connection, Entry, Error, Reader, Recording, Remote, Result, UploadStatus, batches, derived_id,
-    params, transfer,
+    Connection, Entry, Error, MatchLink, Reader, Recording, Remote, Result, UploadStatus, batches,
+    derived_id, params, transfer,
 };
 use duckdb::{OptionalExt, Row};
 use serde::{Deserialize, Serialize};
@@ -36,8 +36,10 @@ impl Reader {
                 "SELECT sha256, source_id, session_id, robot_id, event, match_number,
                 observations, start_us, end_us, offset_us, event_code, source_label,
                 reference_source_id, alignment_method, residual_us, alignment_warning,
-                decoder_revision, declarations, unsupported_frames, out_of_order_frames, recovered_tail, format
-                FROM sources",
+                decoder_revision, declarations, unsupported_frames, out_of_order_frames, recovered_tail, format,
+                l.match_key, l.numbered_key, l.problem, l.method, l.error_us, l.speed_difference_us,
+                l.wall_delta_us
+                FROM sources LEFT JOIN match_links l USING(source_id)",
             )?
             .query_map([], |row| {
                 Ok((
@@ -65,6 +67,15 @@ impl Reader {
                         current_revision: if row.get::<_, String>(21)? == "hoot" {
                             batches::HOOT_REV
                         } else { batches::WPILOG_REV },
+                        link: MatchLink {
+                            match_key: row.get(22)?,
+                            numbered_key: row.get(23)?,
+                            problem: row.get(24)?,
+                            method: row.get(25)?,
+                            error_us: row.get(26)?,
+                            speed_difference_us: row.get(27)?,
+                            wall_delta_us: row.get(28)?,
+                        },
                     },
                 ))
             })?

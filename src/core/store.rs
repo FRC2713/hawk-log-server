@@ -20,6 +20,7 @@ mod clocks;
 mod correlation;
 mod event;
 mod knowledge;
+mod match_link;
 mod projection;
 mod quack;
 pub mod scouting;
@@ -29,11 +30,11 @@ mod transfer;
 
 pub use alignment::AlignmentRequest;
 pub use catalog::Metadata;
-pub use projection::{MAX_QUERY_FIELDS, QuerySelection};
+pub use projection::{MAX_QUERY_FIELDS, MatchClock, QuerySelection};
 pub use quack::{MAX_QUACK_CONNECTIONS, QuackOptions};
 pub use transfer::{Remote, UploadStatus};
 #[cfg(test)]
-pub use {alignment::AlignmentProposal, projection::Timestamps};
+pub use {alignment::AlignmentProposal, projection::QueryClock, projection::Timestamps};
 
 pub const MAX_UPLOAD: usize = 128 * 1024 * 1024;
 pub const MAX_METADATA: usize = 4 * 1024 * 1024;
@@ -98,6 +99,19 @@ pub struct Recording {
     unsupported_frames: Option<i64>,
     out_of_order_frames: Option<i64>,
     recovered_tail: Option<bool>,
+    link: MatchLink,
+}
+
+/// How a log relates to its scouting match. The page turns the problem code into text.
+#[derive(Serialize)]
+struct MatchLink {
+    match_key: Option<String>,
+    numbered_key: Option<String>,
+    problem: Option<String>,
+    method: Option<String>,
+    error_us: Option<i64>,
+    speed_difference_us: Option<i64>,
+    wall_delta_us: Option<i64>,
 }
 
 pub struct Store {
@@ -271,6 +285,8 @@ impl Store {
         alignment::backfill(&tx)?;
         summaries::fill_missing(&tx)?;
         event::refresh(&tx, None)?;
+        scouting::fill_clocks(&tx)?;
+        match_link::fill_missing(&tx)?;
         tx.commit()?;
         // Leave a valid, reopenable store if an optional extension is missing.
         if let Some(options) = quack {
@@ -327,6 +343,7 @@ impl Store {
         {
             event::refresh(&tx, Some(&source))?;
         }
+        match_link::recompute_source(&tx, &source)?;
         let metadata = catalog::read(&tx, &source)?;
         tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
         tx.commit()?;
@@ -586,11 +603,12 @@ fn finish_decode(tx: &Connection, source_id: &str, entry: &Entry, stats: &Stats)
         source_id,
         &entry.filename,
         stats.identity.event.as_deref(),
-        stats.recorded_year,
+        stats.recorded_us,
         &entry.metadata,
     )?;
     alignment::recompute(tx, source_id)?;
     summaries::insert(tx, source_id)?;
+    match_link::recompute_source(tx, source_id)?;
     tx.execute_batch("UPDATE server_state SET revision=revision+1")?;
     Ok(())
 }
@@ -606,7 +624,8 @@ fn save_original(dir: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
 #[derive(Default)]
 struct Stats {
     identity: MatchIdentity,
-    recorded_year: Option<i32>,
+    /// Wall clock at log time zero.
+    recorded_us: Option<i64>,
     count: i64,
     start: i64,
     end: i64,

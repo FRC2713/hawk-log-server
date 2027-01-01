@@ -1,6 +1,6 @@
 # Plan 1: stop ordinary queries from running out of memory
 
-**Status, 2026-12-31:** the `records` rewrite, the error and the query guide text are on branch `fix/query-memory`. The scouting tables and the scouting guide line are not. `query_too_large` uses the default 400 status, so `src/main.rs` did not need a change.
+**Status, 2026-12-31:** the `records` rewrite, the error and the query guide text are on branch `fix/query-memory`. The scouting tables were built later with plan 5, on feat/match-analysis. `scouting_clock` also stores match_time_us, and `scouting_timing` also stores auto_end, match_end, the scheduled time and whether the video has cuts. `query_too_large` uses the default 400 status, so `src/main.rs` did not need a change.
 
 Checked on 16M synthetic rows, half Hoot and half WPILog: every row was identical, filtered queries were as fast or faster, and queries that scan every row took about 20% longer.
 

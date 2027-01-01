@@ -1,5 +1,11 @@
 # Plan 2: Remove dead ends from the MCP tools
 
+**Status: built on feat/match-analysis.** Changes from the plan:
+
+- `find_fields` keeps an optional search of all of a robot's logs. Each signal then comes from its newest log.
+- The default limit stays 20. With 40, eight ordinary searches returned twice the text and no better first result.
+- The unit SQL below fails on metadata that is not JSON, which some fields have. The view checks `json_valid` first.
+
 ## 1. Problem
 
 Verified on the live server on 2026-12-31 unless marked otherwise.

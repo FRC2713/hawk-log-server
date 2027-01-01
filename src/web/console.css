@@ -65,6 +65,7 @@ dialog .tools{margin-top:8px}
 .session{grid-template-columns:1.6fr 1.3fr 1fr .7fr 20px}
 a.session{width:100%;border-top:1px solid var(--line);font-weight:400;text-align:left;border-radius:0;border-color:var(--line)}
 .logs{grid-template-columns:2fr 1fr 1fr .8fr}
+.problem{grid-template-columns:1fr 1fr 2.4fr}
 .logs summary{font-weight:500;list-style-position:outside;margin-left:16px}
 .logs summary::marker{color:#65817b}
 .list span{min-width:0}
@@ -118,6 +119,7 @@ nav{gap:16px;flex-wrap:nowrap}nav a{font-size:14px;padding:11px 0}nav a svg{disp
 .list.head{display:none}
 .list:nth-child(2){border-top:0}
 .tokens{grid-template-columns:1fr auto}
+.problem{grid-template-columns:1fr}
 .tokens time{grid-row:2;grid-column:1;font-size:13px;margin-left:49px}
 .tokens time:before{content:'Created '}
 .tokens button{grid-row:1/3;grid-column:2}

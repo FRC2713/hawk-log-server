@@ -51,7 +51,7 @@ jobs:
         with:
           node-version: 22
       - run: cargo fmt --check
-      - run: node --test tests/import_preview.test.mjs tests/match_imports.test.mjs
+      - run: node --test tests/import_preview.test.mjs tests/match_imports.test.mjs tests/match_links.test.mjs
       - run: python -m pip install duckdb==2.0.0
       - run: python -m unittest discover -s tests -p test_package_server.py -v
       - run: cargo test --release --locked -- --test-threads=2

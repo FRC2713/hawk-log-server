@@ -151,7 +151,7 @@ fn tools() -> Vec<Value> {
         tool(
             "catalog",
             "Read one catalog, optionally for one robot. Matches lists scouting exports. With a robot, it lists only matches its team played.",
-            json!({"kind":{"type":"string","enum":["robots","sessions","sources","fields","alignments","matches"]},"robot":robot}),
+            json!({"kind":{"type":"string","enum":["robots","sessions","sources","alignments","matches"]},"robot":robot}),
             &["kind"],
         ),
         tool(
@@ -162,9 +162,14 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "get_match_frames",
-            "Read local video frames at elapsed microseconds from auto start. Read the scouting guide first.",
-            json!({"match_key":string("Match key from scout_matches"),"match_times_us":{"type":"array","items":{"type":"integer"},"minItems":1,"maxItems":6}}),
-            &["match_key", "match_times_us"],
+            "Read local video frames. Use match_key with match_times_us, or source_id with log_times_us for a log that is linked to a match. Read the scouting guide first.",
+            json!({
+                "match_key":string("Match key from scout_matches"),
+                "match_times_us":{"type":"array","items":{"type":"integer"},"minItems":1,"maxItems":6,"description":"Microseconds from auto start"},
+                "source_id":string("Log ID from discover"),
+                "log_times_us":{"type":"array","items":{"type":"integer"},"minItems":1,"maxItems":6,"description":"The log's source_time_us"}
+            }),
+            &[],
         ),
         tool(
             "search_sessions",
@@ -174,18 +179,19 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "find_fields",
-            "Find raw signals by name fragments or FRC synonyms. Literal matches rank first. Verify types and units.",
-            json!({"robot":robot,"text":string("Words or part of a recorded name"),"limit":{"type":"integer","minimum":1,"maximum":100}}),
-            &["robot", "text"],
+            "Find signals in one session by name fragments or FRC synonyms. Returns field IDs, units and ranges. Signals that changed come before constants. matches counts every signal found, so raise limit or add a word if it is larger than the rows returned. To search all of a robot's logs, use robot and no session_id. Each signal then comes from its newest log.",
+            json!({"session_id":session,"robot":robot,"text":string("Words or part of a recorded name"),"limit":{"type":"integer","minimum":1,"maximum":100,"default":20}}),
+            &["text"],
         ),
         tool(
             "build_query",
-            "Generate editable SQL for fields from one log. Opt in to compare aligned logs in one session. Use field IDs from fields. Run the returned SQL with query.",
+            "Generate editable SQL for fields from one log. Opt in to compare aligned logs in one session. Use field IDs from find_fields. Run the returned SQL with query.",
             json!({
                 "field_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":MAX_QUERY_FIELDS,"uniqueItems":true,"description":"Ordered field IDs. Choose measured signals for analysis. /.schema/ entries describe data formats."},
                 "timestamps":{"type":"string","enum":["any","first"],"default":"any","description":"Use all distinct selected timestamps, or only times when the first field updated."},
                 "carry":{"type":"boolean","default":true,"description":"Use the latest known value at each timestamp. Set false to leave gaps null."},
-                "allow_multiple_sources":{"type":"boolean","default":false,"description":"Set true only to compare different aligned recordings in one session."}
+                "allow_multiple_sources":{"type":"boolean","default":false,"description":"Set true only to compare different aligned recordings in one session."},
+                "clock":{"type":"string","enum":["log","match"],"default":"log","description":"Use match for elapsed time from auto start in the match video. Needs a log that is linked to a match."}
             }),
             &["field_ids"],
         ),
@@ -248,7 +254,8 @@ enum Tool {
         robot: Option<String>,
     },
     FindFields {
-        robot: String,
+        session_id: Option<String>,
+        robot: Option<String>,
         text: String,
         limit: Option<usize>,
     },
@@ -281,7 +288,6 @@ enum CatalogKind {
     Robots,
     Sessions,
     Sources,
-    Fields,
     Alignments,
     Matches,
 }
@@ -329,18 +335,14 @@ fn scope(robot: Option<&str>) -> String {
 
 const RECORDINGS: &str = "SELECT session_id, session, event, match_number, source_id, filename, format, sha256, offset_us, observations, event_code, source_label,
     reference_source_id, alignment_method, residual_us, alignment_warning, decoder, decoder_revision,
-    unsupported_frames, out_of_order_frames, recovered_tail, match_type, start_us, end_us FROM sources";
+    unsupported_frames, out_of_order_frames, recovered_tail, match_type, start_us, end_us,
+    match_key, match_status, match_problem, match_start_us, match_rate, match_error_us FROM sources";
 
 fn catalog_query(kind: CatalogKind, robot: Option<&str>) -> String {
     let (query, key) = match kind {
         CatalogKind::Robots => ("SELECT * FROM robots", "robot_id"),
         CatalogKind::Sessions => ("SELECT * FROM sessions", "session_id"),
         CatalogKind::Sources => (RECORDINGS, "source_id"),
-        CatalogKind::Fields => (
-            "SELECT s.robot_id, s.session_id, f.*
-             FROM fields f JOIN sources s USING(source_id)",
-            "field_id",
-        ),
         CatalogKind::Alignments => (
             "SELECT s.robot_id, a.*
              FROM alignments a JOIN sessions s USING(session_id)",
@@ -411,7 +413,12 @@ const SYNONYMS: &[&[&str]] = &[
     &["fault", "faults", "error", "warning"],
 ];
 
-fn field_query(robot: &str, text: &str, limit: usize) -> Result<String> {
+enum FieldScope<'a> {
+    Session(&'a str),
+    Robot(&'a str),
+}
+
+fn field_query(scope: FieldScope, text: &str, limit: usize) -> Result<String> {
     let words = text.split_whitespace().take(17).collect::<Vec<_>>();
     if !(1..=100).contains(&limit) || !(1..=16).contains(&words.len()) {
         return Err(Error::new(
@@ -448,17 +455,29 @@ fn field_query(robot: &str, text: &str, limit: usize) -> Result<String> {
     } else {
         format!("{} DESC, ", scores.join(" + "))
     };
+    let (scope, newest) = match scope {
+        FieldScope::Session(id) => (format!("session_id={}", literal(id)), ""),
+        FieldScope::Robot(id) => (
+            format!("robot_id={}", literal(id)),
+            "QUALIFY row_number() OVER (PARTITION BY name, declared_type, source_label
+                 ORDER BY recorded_us DESC NULLS LAST, source_id) = 1",
+        ),
+    };
     Ok(format!(
         r"WITH candidates AS (
-            SELECT name, declared_type, count(DISTINCT source_id) AS files,
-                   count(DISTINCT session_id) AS sessions, lower(name) AS folded,
+            SELECT x.*, s.recorded_us, lower(name) AS folded,
                    lower(regexp_replace(name, '([a-z])([A-Z])', '\1 \2', 'g')) AS tokens
-            FROM fields JOIN sources USING(source_id)
-            WHERE robot_id={} GROUP BY name, declared_type
+            FROM signal_summaries x JOIN sources s USING(source_id)
+            WHERE x.{scope}
+          ), found AS (
+            SELECT * FROM candidates WHERE {} {newest}
           )
-          SELECT name, declared_type, files, sessions FROM candidates
-          WHERE {} ORDER BY {order}files DESC, name, declared_type LIMIT {limit}",
-        literal(robot),
+          SELECT field_id, name, declared_type, unit, sample_count, min_value, max_value,
+                 mean_value, source_id, source_label, session, count(*) OVER () AS matches
+          FROM found
+          ORDER BY {order}CASE WHEN min_value < max_value THEN 0
+                               WHEN finite_count = 0 AND sample_count > 1 THEN 1 ELSE 2 END,
+                   name, source_label, source_id LIMIT {limit}",
         filters.join(" AND ")
     ))
 }
@@ -521,9 +540,29 @@ async fn run(app: &App, tool: Tool) -> Result<Value> {
             scope(robot.as_deref()),
             literal(&text)
         ),
-        Tool::FindFields { robot, text, limit } => {
-            check_robot(app, &robot).await?;
-            field_query(&robot, &text, limit.unwrap_or(20))?
+        Tool::FindFields {
+            session_id,
+            robot,
+            text,
+            limit,
+        } => {
+            let scope = match (&session_id, &robot) {
+                (Some(session), None) => {
+                    check_session(app, session).await?;
+                    FieldScope::Session(session)
+                }
+                (None, Some(robot)) => {
+                    check_robot(app, robot).await?;
+                    FieldScope::Robot(robot)
+                }
+                _ => {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        "Use session_id to search one session, or robot to search all of its logs.",
+                    ));
+                }
+            };
+            field_query(scope, &text, limit.unwrap_or(20))?
         }
         Tool::BuildQuery(selection) => {
             let built = app

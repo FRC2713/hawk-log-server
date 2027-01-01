@@ -37,6 +37,35 @@ mod tests {
     use crate::core::store::{Store, Upload};
 
     #[test]
+    fn units_come_from_either_log_format() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        db.upload(
+            Upload {
+                robot: "Test".into(),
+                team: None,
+                season: None,
+                session: "Practice".into(),
+                filename: "a.hoot".into(),
+            },
+            include_bytes!("../../../tests/fixtures/synthetic-two-double.hoot"),
+        )?;
+        for (metadata, unit) in [
+            (r#"{"unit":"volts"}"#, serde_json::json!("volts")),
+            (r#"{"units":"A"}"#, serde_json::json!("A")),
+            (r#"{"units":""}"#, serde_json::Value::Null),
+            ("", serde_json::Value::Null),
+            ("not JSON", serde_json::Value::Null),
+        ] {
+            db.conn
+                .execute("UPDATE fields SET metadata=?", [metadata])?;
+            let found = db.reader()?.query("SELECT unit FROM signal_summaries")?;
+            assert_eq!(found.rows[0][0], unit, "{metadata}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_statistics_are_reconstructed_once() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Store::open(dir.path())?;

@@ -1,6 +1,6 @@
 use super::*;
 mod scouting;
-use crate::core::store::{QuerySelection, Timestamps};
+use crate::core::store::{QueryClock, QuerySelection, Timestamps};
 use serde_json::json;
 use std::fs;
 
@@ -377,6 +377,7 @@ fn builder_scopes_updates_and_carries_only_past_values() {
     let id = |i: usize| ids[i][0].as_str().unwrap().to_owned();
     let build = |field_ids, timestamps, carry| {
         reader.build_query(QuerySelection {
+            clock: QueryClock::Log,
             field_ids,
             timestamps,
             carry,
@@ -529,6 +530,7 @@ fn aligned_example_uses_one_clock_until_a_pair_is_available() {
     );
     let pair = |other| {
         reader.build_query(QuerySelection {
+            clock: QueryClock::Log,
             field_ids: vec![field("c.wpilog", flag), other],
             timestamps: Timestamps::First,
             carry: true,

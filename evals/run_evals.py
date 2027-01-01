@@ -164,9 +164,9 @@ def check_answers(port, token):
     sources = {row[1]: row[4] for row in tool('catalog', kind='sources', robot=robot)}
     q12, q27 = sources['Qual 12'], sources['Qual 27']
     shooter, = tool('find_fields', robot=robot, text='shooter speed')
-    if shooter[0] != '/Flywheel/VelocityRPS':
+    if shooter[1] != '/Flywheel/VelocityRPS':
         raise ValueError('FRC synonym search did not identify the flywheel')
-    peak = query(f"SELECT max(value_double) FROM records WHERE source_id='{q12}' AND name='{shooter[0]}'")
+    peak = query(f"SELECT max(value_double) FROM records WHERE source_id='{q12}' AND field_id='{shooter[0]}'")
     battery = "name='/SystemStats/BatteryVoltage'"
     enabled = "name='/DriverStation/Enabled'"
     below = query(f"""WITH samples AS (

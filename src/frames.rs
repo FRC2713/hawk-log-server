@@ -9,11 +9,42 @@ use std::{
     time::Instant,
 };
 
+/// Times in the match, or in one robot log that is linked to a match.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrameRequest {
-    match_key: String,
-    match_times_us: Vec<i64>,
+    match_key: Option<String>,
+    match_times_us: Option<Vec<i64>>,
+    source_id: Option<String>,
+    log_times_us: Option<Vec<i64>>,
+}
+
+/// The match and its requested times, with the log clock they came from.
+type Moments = (String, Vec<i64>, Option<core::store::MatchClock>);
+
+async fn moments(app: &App, request: FrameRequest) -> Result<Moments> {
+    match request {
+        FrameRequest {
+            match_key: Some(key),
+            match_times_us: Some(times),
+            source_id: None,
+            log_times_us: None,
+        } => Ok((key, times, None)),
+        FrameRequest {
+            match_key: None,
+            match_times_us: None,
+            source_id: Some(source),
+            log_times_us: Some(times),
+        } => {
+            let link = app.read(move |r| r.match_clock(&source)).await?;
+            let times = times.iter().map(|&t| link.match_time(t)).collect();
+            Ok((link.match_key.clone(), times, Some(link)))
+        }
+        _ => Err(Error::new(
+            "invalid_arguments",
+            "Use match_key with match_times_us, or source_id with log_times_us.",
+        )),
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -36,9 +67,8 @@ pub async fn handle(State(app): State<App>, req: Request) -> Response {
 }
 
 pub async fn get(app: &App, request: FrameRequest) -> Result<Vec<Value>> {
-    if !core::store::scouting::valid_key(&request.match_key)
-        || !(1..=6).contains(&request.match_times_us.len())
-    {
+    let (match_key, times, link) = moments(app, request).await?;
+    if !core::store::scouting::valid_key(&match_key) || !(1..=6).contains(&times.len()) {
         return Err(Error::new(
             "invalid_arguments",
             "Choose a match and one to six timestamps.",
@@ -46,7 +76,7 @@ pub async fn get(app: &App, request: FrameRequest) -> Result<Vec<Value>> {
     }
     // Decoding never uses the database, so it must not hold a query slot.
     let permit = acquire(&app.frame_slots).await?;
-    let path = app.videos.join(&request.match_key);
+    let path = app.videos.join(&match_key);
     blocking(move || {
         let _permit = permit;
         let missing = || {
@@ -84,8 +114,13 @@ pub async fn get(app: &App, request: FrameRequest) -> Result<Vec<Value>> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut budget = 3_000_000usize;
         let mut results = Vec::new();
-        for time in request.match_times_us {
-            let mut item = json!({"match_key":request.match_key,"requested_us":time});
+        for time in times {
+            let mut item = json!({"match_key":match_key,"requested_us":time});
+            if let Some(link) = &link {
+                item["requested_log_us"] = json!(link.source_time(time));
+                item["match_error_us"] = json!(link.match_error_us);
+                item["match_problem"] = json!(link.match_problem);
+            }
             if let Some(span) = spans
                 .iter()
                 .find(|s| (s.match_start_us..s.match_stop_us).contains(&time))
@@ -101,7 +136,11 @@ pub async fn get(app: &App, request: FrameRequest) -> Result<Vec<Value>> {
                             return Err(Error::new("too_large", "Request fewer frames."));
                         }
                         budget -= bytes.len();
-                        item["actual_us"] = json!(time + (pts - target));
+                        let actual = time + (pts - target);
+                        item["actual_us"] = json!(actual);
+                        if let Some(link) = &link {
+                            item["actual_log_us"] = json!(link.source_time(actual));
+                        }
                         item["video_time_us"] = json!(pts);
                         item["jpeg_base64"] = json!(STANDARD.encode(bytes));
                     }

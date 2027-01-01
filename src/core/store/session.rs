@@ -127,7 +127,7 @@ pub(super) fn choose(
     let (label, code) = event::resolve(
         &entry.filename,
         identity.event.as_deref(),
-        stats.recorded_year,
+        stats.recorded_us,
         &entry.metadata,
     );
     let key = code.or(label).map(|s| s.to_ascii_lowercase());

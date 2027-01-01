@@ -66,3 +66,53 @@ Run 3 is not valid. Another program took most of the machine's memory, the memor
 **Tests.** 88 passed, 0 failed, 1 ignored: the full suite, two at a time, on the step 1 source.
 
 This shows that the calls no longer stop a client. It does not show that answers improve. That is what the AI runs are for.
+
+**AI answers after step 1.** Same model and questions, step 1 server. Graded in the last section.
+
+| Question | Run | Calls | Failed calls | Characters returned | Read the match guide first |
+|---|---|---|---|---|---|
+| 2713's last MAREA match | 1 | 38 | 6 | 94,169 | yes |
+| 2713's last MAREA match | 2 | 22 | 1 | 79,884 | yes |
+| 2713's last MAREA match | 3 | 27 | 2 | 66,211 | yes |
+| 148 Qual 42 | 1 | 32 | 3 | 133,417 | yes |
+| 148 Qual 42 | 2 | 30 | 5 | 158,858 | yes |
+| 148 Qual 42 | 3 | 37 | 5 | 129,377 | yes |
+
+## Step 2: match links, timer tables and field search
+
+**Links.** The 24 WPILogs in the test library against plan 5's table, which was measured separately on the live server.
+
+| | Result |
+|---|---|
+| Logs in the plan's table and available here | 20 |
+| Linked to the right match | 20 |
+| Linked to a wrong match | 0 |
+| Largest difference from the plan's timer lag | 0.07 s |
+| Timer against robot speed | 0.1 to 0.2 s apart, always the same sign |
+| Lowest speed correlation | 0.755 |
+| Logs with no match to link: P4 (2), E14, E15, E15 (2) | none linked |
+| Hoot logs that took their WPILog's link | 18 of 18 |
+| Warnings in "Matches to check" | 0, and 1 after I gave Q12 a wrong number |
+
+Q42's two logs were fitted separately, before and after the restart. Their wall clocks then agree within 0.01 s, which is an independent check of the offset.
+
+Plan 5's thresholds came from these same matches, so this shows that the code reproduces the plan, not that the thresholds suit a new robot or event. Q27, Q33, Q48, Q58 and Q64 at MAREA were not available. No export has cuts or lacks a timer, so those paths have only synthetic tests. Log times in the frame tool were tested up to the video lookup, not with a real video.
+
+**Cost.** Filling links and timer tables for the whole test library (52 logs, 19 exports) took about 6 s at the first start. The server's peak memory for that start and the queries below was 394 MiB.
+
+**Timer for seven matches.**
+
+| | Result | Characters |
+|---|---|---|
+| Before, from the JSON | `query_too_large` at the 1 GiB limit | |
+| After, from `scout_clock` | 1,000 rows at the row limit, under 0.1 s | 51,757 |
+
+**Finding a signal's ID, unit and range.** Eight named signals, five in E11 and three in 148's Q42.
+
+| | Calls | Characters | In the first 10 rows |
+|---|---|---|---|
+| Before | 16 | 11,101 | 8 |
+| After, limit 40 | 8 | 22,845 | 8 |
+| After, limit 20 (kept) | 8 | 18,900 | 8 |
+
+Half the calls, but 70% more text. The old search already ranked these signals well. What improved is that the reply holds the field ID that build_query needs. It does not make faults easy to find: "fault" matches 1,070 signals in E15 (3), and the turret's boot fault is number 59.

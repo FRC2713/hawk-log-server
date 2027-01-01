@@ -1,7 +1,9 @@
 //! Plan against the same catalog revision for review and commit. Only a split
 //! changes which clocks can be used as references for the remaining recordings.
 use super::{Metadata, conflict, ensure_session, invalid, session_metadata};
-use crate::core::store::{Connection, Result, Store, alignment, event, file_id, session};
+use crate::core::store::{
+    Connection, Result, Store, alignment, event, file_id, match_link, session,
+};
 use duckdb::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -133,6 +135,7 @@ impl Group {
             alignment::recompute(tx, &file_id(remaining))?;
             alignment::recompute(tx, &first)?;
             event::refresh(tx, Some(&first))?;
+            match_link::recompute_source(tx, &file_id(remaining))?;
         } else {
             let old = session_metadata(tx, &self.from)?
                 .ok_or_else(|| conflict("Session not found. Refresh the library and try again."))?;
@@ -157,6 +160,7 @@ impl Group {
                 event::refresh(tx, Some(&first))?;
             }
         }
+        match_link::recompute_source(tx, &first)?;
         Ok(())
     }
 }

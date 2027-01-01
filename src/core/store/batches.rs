@@ -144,6 +144,7 @@ pub(super) fn write_wpilog(
     }
 
     let mut stats = Stats::default();
+    let mut recorded_at = i64::MIN;
     let mut writer = Samples::new(conn, source);
     let mut stream = reader.arrow_batches(BATCH_ROWS)?;
     while let Some(updates) = stream.next() {
@@ -167,7 +168,8 @@ pub(super) fn write_wpilog(
             }
             DataType::Int64 => {
                 let integers = values.as_primitive::<Int64Type>().values();
-                for (&i, &v) in indices.iter().zip(integers) {
+                let times = updates["source_time_us"].as_primitive::<Int64Type>();
+                for ((&i, &v), &time) in indices.iter().zip(integers).zip(times.values()) {
                     let name = &fields[i as usize].name;
                     match metadata_topic(name) {
                         Some("MatchNumber") => stats.identity.number = Some(v),
@@ -184,7 +186,13 @@ pub(super) fn write_wpilog(
                                 | "unixTime"
                         )
                     ) {
-                        stats.recorded_year = stats.recorded_year.max(event::clock_year(v));
+                        // The roboRIO sets its clock after startup, so keep the last reading.
+                        if time >= recorded_at
+                            && let Some(epoch) = event::epoch_us(v)
+                        {
+                            recorded_at = time;
+                            stats.recorded_us = Some(epoch - time);
+                        }
                     }
                 }
             }
@@ -414,10 +422,7 @@ pub(super) fn write_hoot(
     let mut writer = Samples::new(conn, source);
     let mut strings = StringStates::new(conn, source)?;
     let mut doubles = Doubles::new(conn, base, signals.len())?;
-    let mut stats = Stats {
-        recorded_year: event::clock_year(reader.header().start_time_unix_seconds as i64),
-        ..Stats::default()
-    };
+    let mut stats = Stats::default();
     for updates in reader.arrow_batches(&report.schema, BATCH_ROWS)? {
         c.check()?;
         let updates = updates?;
@@ -450,6 +455,8 @@ pub(super) fn write_hoot(
             report.out_of_order_frames, report.recovered_tail.is_some(), details],
     )?;
     c.check()?;
+    stats.recorded_us = event::epoch_us(reader.header().start_time_unix_seconds as i64)
+        .map(|epoch| epoch - stats.start);
     Ok(stats)
 }
 

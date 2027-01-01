@@ -1,5 +1,13 @@
 # 5. Link robot logs to scouting matches
 
+**Status: built on feat/match-analysis.** Results are in results.md. Changes from the plan:
+
+- The scouting tables are plan 1's `scouting_clock` and `scouting_timing`.
+- Only values seen counting down by one are used. This drops the first value of each period and after a restart without special cases.
+- The `enable_edges` fallback uses the auto start alone, with an expected error of 1.5 s. The measured lag between the two was up to 1.25 s, so the 0.3 s below was too hopeful.
+- Without a wall clock, a link needs matching movement. Otherwise it is marked to check.
+- `ReplayNumber` is not stored. The clock already separates replays.
+
 **Verdict: reliable enough to automate.** Three checks, each with one job:
 1. **Wall clock** chooses the match.
 2. **Match timer** sets the time offset. The countdown on the broadcast and `/DriverStation/MatchTime` in the log are the same real value.

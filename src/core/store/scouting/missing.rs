@@ -13,10 +13,10 @@ fn match_id(event: &str, kind: &str, number: i64) -> Option<String> {
     }
     let game = match kind {
         "Q" => format!("qm{number}"),
-        // Standard eight-alliance double elimination numbers the finals from 14.
+        // Standard eight-alliance double elimination numbers the finals from 14 to 19.
         "E" if &event[..4] >= "2023" => match number {
             1..=13 => format!("sf{number}m1"),
-            14..=16 => format!("f1m{}", number - 13),
+            14..=19 => format!("f1m{}", number - 13),
             _ => return None,
         },
         "SF" => format!("sf{number}m1"),
@@ -40,6 +40,28 @@ fn named_game(label: &str) -> Option<(&'static str, i64)> {
         digits
     };
     session::game(None, None, Some((kind, digits.parse().ok()?)))
+}
+
+/// The match named by a log's event, type and number, or by its filename or session.
+pub(in crate::core::store) fn named_match(
+    event_code: Option<&str>,
+    session: &str,
+    filename: &str,
+    kind: Option<i64>,
+    number: Option<i64>,
+    edited: Option<i64>,
+) -> Option<String> {
+    let label = session.to_ascii_lowercase();
+    let event = event_code.or_else(|| label.split_once('_').map(|(e, _)| e))?;
+    let stem = filename.rsplit_once('.').map_or(filename, |(s, _)| s);
+    let hint = session::filename_match(stem)
+        .map(|(_, k, n)| (k, n))
+        .or_else(|| named_game(stem))
+        .or_else(|| named_game(&label))
+        // An explicit session correction replaces the number in the filename too.
+        .map(|(k, n)| (k, edited.unwrap_or(n)));
+    let (kind, number) = session::game(kind, number, hint)?;
+    match_id(event, kind, number)
 }
 
 impl Reader {
@@ -75,30 +97,15 @@ impl Reader {
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let identified = sessions.entry(row.get::<_, String>(0)?).or_insert(false);
-            let label = row.get::<_, String>(5)?.to_ascii_lowercase();
-            let code: Option<String> = row.get(1)?;
-            let Some(event) = code
-                .as_deref()
-                .or_else(|| label.split_once('_').map(|(e, _)| e))
-            else {
-                continue;
-            };
-            let filename: String = row.get(2)?;
-            let kind = row.get(3)?;
-            let number: Option<i64> = row.get(4)?;
-            let edited: Option<i64> = row.get(6)?;
-            let stem = filename
-                .rsplit_once('.')
-                .map_or(filename.as_str(), |(s, _)| s);
-            let hint = session::filename_match(stem)
-                .map(|(_, k, n)| (k, n))
-                .or_else(|| named_game(stem))
-                .or_else(|| named_game(&label));
-            // An explicit session correction replaces the number in the filename too.
-            let hint = hint.map(|(k, n)| (k, edited.unwrap_or(n)));
-            if let Some((kind, n)) = session::game(kind, number, hint)
-                && let Some(key) = match_id(event, kind, n)
-            {
+            let key = named_match(
+                row.get::<_, Option<String>>(1)?.as_deref(),
+                &row.get::<_, String>(5)?,
+                &row.get::<_, String>(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(6)?,
+            );
+            if let Some(key) = key {
                 *identified = true;
                 keys.insert(key);
             }
@@ -162,6 +169,7 @@ mod tests {
             ("E", 13, "sf13m1"),
             ("E", 14, "f1m1"),
             ("E", 16, "f1m3"),
+            ("E", 19, "f1m6"),
             ("SF", 7, "sf7m1"),
             ("F", 2, "f1m2"),
         ] {
@@ -171,7 +179,7 @@ mod tests {
             );
         }
         assert_eq!(match_id("2026new", "P", 1), None);
-        assert_eq!(match_id("2026new", "E", 17), None);
+        assert_eq!(match_id("2026new", "E", 20), None);
         assert_eq!(match_id("2022new", "E", 5), None);
         assert_eq!(match_id("new", "Q", 5), None);
     }

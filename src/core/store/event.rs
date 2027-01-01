@@ -34,7 +34,7 @@ fn filename_year(stem: &str) -> Option<i32> {
 pub(super) fn resolve(
     filename: &str,
     raw: Option<&str>,
-    clock_year: Option<i32>,
+    recorded_us: Option<i64>,
     meta: &Metadata,
 ) -> (Option<String>, Option<String>) {
     let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
@@ -64,7 +64,7 @@ pub(super) fn resolve(
             .and_then(|date| year(date.get(..4)?))
             .or_else(|| meta.season.filter(|y| (1992..=2100).contains(y)))
             .or_else(|| filename_year(stem))
-            .or(clock_year)?;
+            .or_else(|| clock_year(recorded_us?))?;
         Some(format!("{y}{token}"))
     });
     (label.map(str::to_owned), code)
@@ -81,8 +81,8 @@ pub(super) fn epoch_us(value: i64) -> Option<i64> {
     (1992..=2100).contains(&y).then_some(us)
 }
 
-pub(super) fn clock_year(value: i64) -> Option<i32> {
-    Some(DateTime::<Utc>::from_timestamp_micros(epoch_us(value)?)?.year())
+fn clock_year(recorded_us: i64) -> Option<i32> {
+    Some(DateTime::<Utc>::from_timestamp_micros(recorded_us)?.year())
 }
 
 pub(super) fn store(
@@ -90,23 +90,23 @@ pub(super) fn store(
     source: &str,
     filename: &str,
     raw: Option<&str>,
-    recorded_year: Option<i32>,
+    recorded_us: Option<i64>,
     meta: &Metadata,
 ) -> Result<()> {
-    let (event, code) = resolve(filename, raw, recorded_year, meta);
+    let (event, code) = resolve(filename, raw, recorded_us, meta);
     conn.execute(
-        "INSERT OR REPLACE INTO source_events VALUES (?,?,?,?)",
-        params![source, event, code, recorded_year],
+        "INSERT OR REPLACE INTO recordings VALUES (?,?,?,?)",
+        params![source, event, code, recorded_us],
     )?;
     Ok(())
 }
 
-// Only unindexed files need a clock lookup. Edits reuse the recorded year.
+// Only unindexed files need a clock lookup. Edits reuse the recorded time.
 pub(super) fn refresh(conn: &Connection, edited: Option<&str>) -> Result<()> {
     let mut files = conn.prepare(
-        "SELECT f.source_id, f.filename, f.raw_event, f.format, h.start_epoch_us, e.recorded_year
+        "SELECT f.source_id, f.filename, f.raw_event, f.format, h.start_epoch_us - f.start_us, e.recorded_us
          FROM source_files f JOIN alignments a USING(source_id)
-         LEFT JOIN source_events e USING(source_id)
+         LEFT JOIN recordings e USING(source_id)
          LEFT JOIN hoot_headers h USING(source_id)
          WHERE e.source_id IS NULL OR a.session_id = (SELECT session_id FROM alignments WHERE source_id = ?)"
     )?;
@@ -114,21 +114,26 @@ pub(super) fn refresh(conn: &Connection, edited: Option<&str>) -> Result<()> {
     while let Some(r) = rows.next()? {
         let source: String = r.get(0)?;
         let filename: String = r.get(1)?;
-        let recorded_year = if edited.is_some() {
+        let recorded_us = if edited.is_some() {
             r.get(5)?
         } else if r.get::<_, String>(3)? == "hoot" {
-            r.get::<_, Option<i64>>(4)?.and_then(clock_year)
+            r.get(4)?
         } else {
-            let epoch: Option<i64> = conn.query_row(
-                "SELECT max(value_bigint) FROM telemetry.samples
+            // The roboRIO sets its clock after startup, so the last reading is the best one.
+            let last: (Option<i64>, Option<i64>) = conn.query_row(
+                "SELECT arg_max(value_bigint, source_time_us), max(source_time_us)
+                 FROM telemetry.samples
                  WHERE source_id = ? AND field_id IN (
                     SELECT field_id FROM fields WHERE source_id = ?
                     AND regexp_matches(name, '(^|/)(EpochTimeMicros|[Ss]ystemTime|[Uu]nixTime)$')
                  )",
                 params![source, source],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            epoch.and_then(clock_year)
+            last.0
+                .and_then(epoch_us)
+                .zip(last.1)
+                .map(|(epoch, time)| epoch - time)
         };
         let raw: Option<String> = r.get(2)?;
         store(
@@ -136,7 +141,7 @@ pub(super) fn refresh(conn: &Connection, edited: Option<&str>) -> Result<()> {
             &source,
             &filename,
             raw.as_deref(),
-            recorded_year,
+            recorded_us,
             &catalog::read(conn, &source)?,
         )?;
     }

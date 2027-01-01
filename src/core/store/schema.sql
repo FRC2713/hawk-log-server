@@ -59,11 +59,26 @@ CREATE TABLE IF NOT EXISTS hoot_headers (
     start_epoch_us BIGINT
 );
 -- Derived once per recording. Session overrides stay in sessions.
-CREATE TABLE IF NOT EXISTS source_events (
+DROP TABLE IF EXISTS source_events;
+CREATE TABLE IF NOT EXISTS recordings (
     source_id VARCHAR PRIMARY KEY,
     event VARCHAR,
     event_code VARCHAR,
-    recorded_year INTEGER
+    recorded_us BIGINT -- wall clock, in epoch microseconds, at log time zero
+);
+-- One row per log. Hoot logs share the result of a WPILog in their session.
+-- match_time_us = (source_time_us - match_start_us) * match_rate
+CREATE TABLE IF NOT EXISTS match_links (
+    source_id VARCHAR PRIMARY KEY,
+    match_key VARCHAR, scout_sha256 VARCHAR,
+    numbered_key VARCHAR,       -- the match named by the log's event and number
+    status VARCHAR NOT NULL,    -- linked, check or not_linked
+    problem VARCHAR,
+    method VARCHAR,             -- timer, speed or enable_edges
+    match_start_us BIGINT, match_rate DOUBLE,
+    timer_ticks BIGINT, timer_rejected BIGINT,
+    speed_correlation DOUBLE, speed_difference_us BIGINT,
+    wall_delta_us BIGINT, error_us BIGINT
 );
 CREATE OR REPLACE VIEW sources AS
 SELECT f.source_id, f.sha256, r.robot, s.session, f.filename, f.format, a.offset_us,
@@ -74,11 +89,15 @@ SELECT f.source_id, f.sha256, r.robot, s.session, f.filename, f.format, a.offset
        coalesce(h.source_label, f.format) AS source_label,
        a.reference_source_id, a.method AS alignment_method, a.residual_us, a.warning AS alignment_warning,
        d.decoder, d.decoder_revision, d.decoded_at::VARCHAR AS decoded_at, d.declarations,
-       d.raw_frames, d.unsupported_frames, d.out_of_order_frames, d.recovered_tail
+       d.raw_frames, d.unsupported_frames, d.out_of_order_frames, d.recovered_tail,
+       e.recorded_us + f.start_us AS recorded_us,
+       m.match_key, m.status AS match_status, m.problem AS match_problem, m.method AS match_method,
+       m.match_start_us, m.match_rate, m.error_us AS match_error_us
 FROM source_files f
 LEFT JOIN import_diagnostics d USING(source_id)
 LEFT JOIN hoot_headers h USING(source_id)
-LEFT JOIN source_events e USING(source_id)
+LEFT JOIN recordings e USING(source_id)
+LEFT JOIN match_links m USING(source_id)
 JOIN alignments a USING(source_id)
 JOIN sessions s USING(session_id)
 JOIN robots r USING(robot_id);
@@ -136,7 +155,12 @@ CREATE TABLE IF NOT EXISTS telemetry.field_stats (
 );
 CREATE OR REPLACE VIEW signal_summaries AS
 SELECT s.robot_id, s.robot, s.team, s.season, s.session_id, s.session, s.event,
-       s.event_code, s.match_number, s.filename, s.source_label, f.name, f.declared_type, t.*
+       s.event_code, s.match_number, s.filename, s.source_label, f.name, f.declared_type,
+       -- WPILogs state unit and Hoot logs state units. Other metadata can be any text.
+       CASE WHEN json_valid(f.metadata) THEN coalesce(
+           json_extract_string(f.metadata, '$.unit'),
+           nullif(json_extract_string(f.metadata, '$.units'), '')) END AS unit,
+       t.*
 FROM telemetry.field_stats t
 JOIN fields f USING (source_id, field_id)
 JOIN sources s ON t.source_id = s.source_id;

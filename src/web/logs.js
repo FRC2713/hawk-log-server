@@ -1,5 +1,6 @@
 import {preview,detectTeams} from './preview.mjs';
 import {importMatches} from './match_imports.mjs';
+import {isEarlierPlay,linkText,matchName,problemText} from './match_links.mjs';
 
 const value = id => el(id).value.trim();
 const count = (n, noun) => n.toLocaleString()+' '+noun+(n===1?'':'s');
@@ -306,7 +307,34 @@ async function reload() {
   }
   robotChanged();
   filterLibrary();
+  showMatchProblems();
   showCloud(data.cloud,data.uploads);
+}
+
+function robotLinks(robot) {
+  return Object.values(recordings).filter(info=>info.robot_id===robot).map(info=>info.link);
+}
+function showMatchProblems() {
+  const rows = [];
+  for (const [id,logs] of sessions) {
+    const {session,team} = logs[0].metadata;
+    const links = robotLinks(recordings[logs[0].sha256].robot_id);
+    const problems = new Map();
+    for (const {link} of logs.map(log=>recordings[log.sha256])) {
+      if (!link.problem || isEarlierPlay(link,links)) continue;
+      const key = link.match_key||link.numbered_key;
+      problems.set(problemText(link,team),key?matchName(key):'');
+    }
+    for (const [text,match] of problems) {
+      const name = node('a','',session);
+      name.href = '#session/'+id;
+      rows.push({session,item:row('problem',name,match,text)});
+    }
+  }
+  rows.sort((a,b)=>order.compare(a.session,b.session));
+  el('matchProblems').hidden = !rows.length;
+  el('matchProblemCount').textContent = rows.length;
+  el('matchProblemRows').replaceChildren(row('problem head','Session','Match','Problem'),...rows.map(r=>r.item));
 }
 
 function robotChanged() {
@@ -810,6 +838,7 @@ function showDetail() {
   const facts = new Set([robotLabel(m),m.date,...data.flatMap(i=>[i.event,i.event_code]),number && 'Match '+number]);
   el('sessionInfo').textContent = [...facts].filter(Boolean).join(' · ');
   el('recordings').replaceChildren(row('logs head','File','Source','Duration','Timing'));
+  const links = robotLinks(data[0].robot_id);
   for (const log of selected) {
     const info = recordings[log.sha256];
     const duration = info.duration_us<1000 ? info.duration_us+' µs' :
@@ -821,6 +850,7 @@ function showDetail() {
     const method = {source_reference:'Reference clock',clock_anchor:'Wall clock',state_transitions:'Enable transitions'}[info.alignment_method];
     const revision = info.decoder_revision;
     for (const text of [count(info.observations,'sample'),info.event,info.event_code,
+      linkText(info.link,links),isEarlierPlay(info.link,links)?'':problemText(info.link,m.team),
       method,reference && reference!==log && info.offset_us!=null ? 'Aligned to '+reference.filename : '',
       info.residual_us==null?'':'Clock disagreement '+info.residual_us.toLocaleString()+' µs',
       info.alignment_warning,

@@ -12,6 +12,14 @@ pub enum Timestamps {
     Any,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryClock {
+    #[default]
+    Log,
+    Match,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuerySelection {
@@ -22,6 +30,8 @@ pub struct QuerySelection {
     pub carry: bool,
     #[serde(default)]
     pub allow_multiple_sources: bool,
+    #[serde(default)]
+    pub clock: QueryClock,
 }
 
 fn default_carry() -> bool {
@@ -32,8 +42,32 @@ fn default_carry() -> bool {
 pub struct BuiltQuery {
     pub sql: String,
     pub clock: &'static str,
+    /// With the match clock, its expected error and any doubt about the link.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub link: Option<MatchClock>,
     pub columns: Vec<BuiltColumn>,
     pub snapshot_id: String,
+}
+
+#[derive(Serialize)]
+pub struct MatchClock {
+    pub match_key: String,
+    pub match_error_us: i64,
+    pub match_problem: Option<String>,
+    #[serde(skip)]
+    start_us: i64,
+    #[serde(skip)]
+    rate: f64,
+}
+
+impl MatchClock {
+    pub fn match_time(&self, source_us: i64) -> i64 {
+        ((source_us - self.start_us) as f64 * self.rate).round() as i64
+    }
+
+    pub fn source_time(&self, match_us: i64) -> i64 {
+        self.start_us + (match_us as f64 / self.rate).round() as i64
+    }
 }
 
 /// A value column of the generated SQL. The unit is null when the log states none.
@@ -47,19 +81,57 @@ pub struct BuiltColumn {
 struct Signal {
     source: String,
     session: String,
-    aligned: bool,
+    offset: Option<i64>,
     name: String,
     kind: String,
     unit: Option<String>,
 }
 
 impl Reader {
+    /// How one log's time relates to its match video.
+    pub fn match_clock(&self, source: &str) -> Result<MatchClock> {
+        let link = self
+            .conn
+            .query_row(
+                "SELECT match_key, match_error_us, match_problem, match_start_us, match_rate
+                 FROM sources WHERE source_id=?",
+                [source],
+                |r| {
+                    let start_us: Option<i64> = r.get(3)?;
+                    Ok(match start_us {
+                        Some(start_us) => Some(MatchClock {
+                            match_key: r.get(0)?,
+                            match_error_us: r.get(1)?,
+                            match_problem: r.get(2)?,
+                            start_us,
+                            rate: r.get(4)?,
+                        }),
+                        None => None,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| {
+                Error::new(
+                    "not_found",
+                    format!("No log has ID '{source}'. Use source_id from discover."),
+                )
+            })?;
+        link.ok_or_else(|| {
+            Error::new(
+                "unaligned",
+                "This log has no match video time. Check match_status and match_problem in sources, or use the log's own time.",
+            )
+        })
+    }
+
     pub fn build_query(&self, selection: QuerySelection) -> Result<BuiltQuery> {
         let QuerySelection {
             field_ids,
             timestamps,
             carry,
             allow_multiple_sources,
+            clock: time,
         } = selection;
         if !(1..=MAX_QUERY_FIELDS).contains(&field_ids.len())
             || field_ids.iter().collect::<HashSet<_>>().len() != field_ids.len()
@@ -72,7 +144,7 @@ impl Reader {
         let tx = self.conn.unchecked_transaction()?;
         let version: i64 = tx.query_row("SELECT revision FROM server_state", [], |r| r.get(0))?;
         let mut stmt = tx.prepare(
-            "SELECT f.source_id, s.session_id, s.offset_us IS NOT NULL, f.name, f.declared_type, f.metadata
+            "SELECT f.source_id, s.session_id, s.offset_us, f.name, f.declared_type, f.metadata
              FROM fields f JOIN sources s USING (source_id) WHERE f.field_id = ?",
         )?;
         let mut signals = Vec::new();
@@ -82,7 +154,7 @@ impl Reader {
                     Ok(Signal {
                         source: r.get(0)?,
                         session: r.get(1)?,
-                        aligned: r.get(2)?,
+                        offset: r.get(2)?,
                         name: r.get(3)?,
                         kind: r.get(4)?,
                         unit: r.get::<_, Option<String>>(5)?.and_then(|m| unit(&m)),
@@ -92,7 +164,7 @@ impl Reader {
                 .ok_or_else(|| {
                     Error::new(
                         "not_found",
-                        format!("No field has ID '{id}'. Look up field_id in the fields table."),
+                        format!("No field has ID '{id}'. Use field_id from find_fields."),
                     )
                 })?;
             signals.push(signal);
@@ -111,7 +183,7 @@ impl Reader {
                 "Choose fields from one log or set allow_multiple_sources to true to compare aligned logs.",
             ));
         }
-        if multiple && signals.iter().any(|s| !s.aligned) {
+        if multiple && signals.iter().any(|s| s.offset.is_none()) {
             return Err(Error::new(
                 "unaligned",
                 "These logs have no shared clock. Choose fields from one log or use aligned logs in this session.",
@@ -119,7 +191,7 @@ impl Reader {
         }
         // Each field ID identifies exactly one declaration in one file. Grouping
         // across sources is safe only in the shared clock of this one session.
-        let (clock, scope) = if multiple {
+        let (base, scope) = if multiple {
             (
                 "session_time_us",
                 format!(
@@ -132,6 +204,28 @@ impl Reader {
                 "source_time_us",
                 format!("source_id = {}", literal(&first.source)),
             )
+        };
+        let link = match time {
+            QueryClock::Log => None,
+            QueryClock::Match => Some(self.match_clock(&first.source)?),
+        };
+        // Literal numbers keep the time filter on the samples themselves.
+        let (clock, tick) = match &link {
+            None => (base, base.to_owned()),
+            Some(link) => {
+                let start = if multiple {
+                    link.start_us + first.offset.unwrap_or_default()
+                } else {
+                    link.start_us
+                };
+                (
+                    "match_time_us",
+                    format!(
+                        "CAST(round(({base} - ({start})) * {}) AS BIGINT) AS match_time_us",
+                        link.rate
+                    ),
+                )
+            }
         };
         let ids: Vec<_> = field_ids.iter().map(|id| literal(id)).collect();
         let mut names = HashSet::from([clock.to_string()]);
@@ -172,7 +266,7 @@ impl Reader {
             tail.push_str(&format!("\n  {filter} ticks.v1 IS NOT NULL"));
         }
         let sql = format!(
-            "WITH ticks AS (\n  SELECT {clock},\n    {}\n  FROM records\n  WHERE {scope}\n    AND field_id IN ({})\n  GROUP BY {clock}\n), readings AS (\n  SELECT {clock},\n    {}\n  FROM ticks{tail}\n)\nSELECT * FROM readings\nORDER BY {clock}\nLIMIT 100",
+            "WITH ticks AS (\n  SELECT {tick},\n    {}\n  FROM records\n  WHERE {scope}\n    AND field_id IN ({})\n  GROUP BY 1\n), readings AS (\n  SELECT {clock},\n    {}\n  FROM ticks{tail}\n)\nSELECT * FROM readings\nORDER BY {clock}\nLIMIT 100",
             ticks.join(",\n    "),
             ids.join(", "),
             projection.join(",\n    ")
@@ -180,6 +274,7 @@ impl Reader {
         Ok(BuiltQuery {
             sql,
             clock,
+            link,
             columns,
             snapshot_id: version.to_string(),
         })

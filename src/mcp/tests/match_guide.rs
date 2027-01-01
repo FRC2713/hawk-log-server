@@ -1,99 +1,6 @@
 //! Run every query in the match guide against a small match with known answers.
 use super::*;
-use std::{io::Write, path::Path};
-
-#[path = "../../../tests/common/interpretation_fixture.rs"]
-mod interpretation_fixture;
-
-const MATCH_TIME_S: i64 = 1_773_613_932;
-const AUTO_US: i64 = 100_000_000;
-const S: f64 = 1e6;
-
-/// Speed in match seconds: uneven driving, stopped from 6 s until teleop.
-fn speed(t: f64) -> f64 {
-    if (0.0..6.0).contains(&t) {
-        2.0 + (t * t).sin()
-    } else if t >= 24.0 {
-        1.5 + (t * 1.7).sin()
-    } else {
-        0.0
-    }
-}
-
-struct Play {
-    file: &'static str,
-    /// Wall time at auto start, relative to the scheduled match.
-    late_s: i64,
-    /// Seconds after auto start when each period ends or starts.
-    auto_end: Option<f64>,
-    build: &'static str,
-    fault: bool,
-}
-
-fn write_log(path: &Path, play: &Play) {
-    let mut rows = vec![(5, 0, play.build.as_bytes().to_vec())];
-    let us = |t: f64| (AUTO_US as f64 + t * S) as u64;
-    let pose: Vec<u8> = [4.37, 0.47, 1.57f64]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    rows.push((7, us(0.0), pose));
-    rows.push((1, 0, vec![0]));
-    rows.push((2, 0, vec![1]));
-    if let Some(auto_end) = play.auto_end {
-        for (t, enabled, auto) in [(0.0, 1, 1), (auto_end, 0, 1), (24.5, 1, 0), (40.0, 0, 0)] {
-            rows.push((2, us(t), vec![auto]));
-            rows.push((1, us(t), vec![enabled]));
-        }
-    }
-    for i in -20..420 {
-        let t = f64::from(i) / 10.0;
-        let time = us(t);
-        let epoch = (MATCH_TIME_S + play.late_s) * 1_000_000 + time as i64 - AUTO_US;
-        rows.push((3, time, epoch.to_le_bytes().to_vec()));
-        // The log sees each movement half a second later than the video.
-        rows.push((4, time, speed(t - 0.5).to_le_bytes().to_vec()));
-        let fault = f64::from(play.fault && (30.0..31.0).contains(&t));
-        rows.push((6, time, fault.to_le_bytes().to_vec()));
-    }
-    rows.sort_by_key(|r| r.1);
-    interpretation_fixture::write(
-        path,
-        &[
-            ("/DriverStation/Enabled", "boolean"),
-            ("/DriverStation/Autonomous", "boolean"),
-            ("/SystemStats/EpochTimeMicros", "int64"),
-            ("/RealOutputs/Drive/MeasuredLinearSpeed", "double"),
-            ("/RealMetadata/GitSHA", "string"),
-            ("/Turret/BootFault", "double"),
-            ("/RealOutputs/Odometry/Robot", "struct:Pose2d"),
-        ],
-        &rows,
-    );
-}
-
-fn export(key: &str, time: i64, team: i64) -> Vec<u8> {
-    let (start, count) = (5, 405);
-    let speeds: Vec<_> = (0..count - start).map(|i| speed(i as f64 / 10.0)).collect();
-    let still = vec![4.0; speeds.len()];
-    let meta = json!({"id":key,"exported_at":"2026-12-24T04:07:51+00:00","frames":count,"fps":10.0,
-        "events":{"match_start":start},
-        "events_t":{"match_start":0.5,"auto_end":20.5,"teleop_start":24.5,"match_end":40.5},
-        "tba":{"time":time},
-        "tables":{"scouting_summary":[{"slot":"B1","team":team}]}});
-    let frames = json!({"id":key,"frames":count,"fps":10.0,"tracks_f0":start,
-        "tracks":{"B1":{"x":still,"y":still,"sp":speeds,
-            "status":"d".repeat(speeds.len()),"id_ok":"1".repeat(speeds.len())}},
-        "launches":{"fields":["launch_frame","slot","target"],
-            "rows":[[75,"B1","own_hub"],[85,"B1","own_hub"],[95,"B1","own_hub"]]}});
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (name, value) in [("meta.json", meta), ("frames.json", frames)] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(value.to_string().as_bytes()).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
-}
+use crate::match_fixture::{AUTO_US, MATCH_TIME_S, Play, export, write_log};
 
 /// A full first play, its replay stopped 11 s into auto, and a newer log that was never enabled.
 fn library() -> (tempfile::TempDir, Router) {
@@ -106,21 +13,23 @@ fn library() -> (tempfile::TempDir, Router) {
     ];
     for (session, time, late_s, auto_end, build, fault) in plays {
         let path = dir.path().join("log.wpilog");
-        let play = Play {
-            file: time,
-            late_s,
-            auto_end,
-            build,
-            fault,
-        };
-        write_log(&path, &play);
+        write_log(
+            &path,
+            &Play {
+                late_s,
+                auto_end,
+                build,
+                fault,
+                ..Play::default()
+            },
+        );
         db.upload(
             Upload {
                 robot: "Hawk".into(),
                 team: Some(2713),
                 season: Some(2026),
                 session: session.into(),
-                filename: format!("akit_26-03-15_{}_new_e15.wpilog", play.file),
+                filename: format!("akit_26-03-15_{time}_new_e15.wpilog"),
             },
             &std::fs::read(path).unwrap(),
         )
@@ -131,7 +40,7 @@ fn library() -> (tempfile::TempDir, Router) {
         ("2026new_f1m1", MATCH_TIME_S - 1_700, 2713),
         ("2026new_qm1", MATCH_TIME_S - 9_000, 148),
     ] {
-        let imported = db.scout_zip(&export(key, time, team)).unwrap();
+        let imported = db.scout_zip(&export(key, time, team, true)).unwrap();
         assert_eq!(imported[0]["status"], "imported", "{imported:?}");
     }
     let auth = Auth::local(dir.path(), TOKEN).unwrap();
@@ -158,11 +67,6 @@ async fn every_match_guide_query_finds_the_known_answer() {
     .await;
     let id = |log: usize, column: usize| logs[log][column].as_str().unwrap().to_owned();
     let replay = id(1, 0);
-    let field = rows(
-        &router,
-        &format!("SELECT field_id FROM fields WHERE source_id='{replay}' AND ends_with(name,'LinearSpeed')"),
-    )
-    .await;
     let guide = guide("match").unwrap().replace('\r', "");
     let queries: Vec<_> = guide
         .split("```sql\n")
@@ -175,32 +79,34 @@ async fn every_match_guide_query_finds_the_known_answer() {
                 .replace("LOG_ID", &replay)
                 .replace("ROBOT_ID", &id(1, 2))
                 .replace("SESSION_ID", &id(1, 1))
-                .replace("AUTO_US", &AUTO_US.to_string())
                 .replace("MATCH_KEY", "2026new_f1m2")
                 .replace("TEAM_NO", "2713")
-                .replace("SPEED_ID", field[0][0].as_str().unwrap())
                 .replace("EVENT_CODE", "2026new")
                 .replace("SIGNAL_NAME", "/RealOutputs/Drive/MeasuredLinearSpeed")
         })
         .collect();
-    assert_eq!(queries.len(), 8);
+    assert_eq!(queries.len(), 6);
 
     let recordings = rows(&router, &queries[0]).await;
     assert_eq!(recordings[0][0], "Final 2 (3)", "newest first");
+    assert_eq!(
+        json!([recordings[1][5], recordings[1][6]]),
+        json!(["2026new_f1m2", "linked"])
+    );
+    assert_eq!(
+        json!([recordings[2][5], recordings[2][6], recordings[2][7]]),
+        json!([null, "check", "time_differs"])
+    );
     let newest = queries[1].replace(&replay, &id(2, 0));
     let enabled = rows(&router, &newest).await;
     assert!(enabled.iter().all(|r| r[0] != id(2, 0)), "never enabled");
     let periods = rows(&router, &queries[1].replace(&id(0, 0), "none")).await;
     assert_eq!(periods[0][1], "auto");
-    assert_eq!(periods[0][4], 11.0);
+    // The log runs half a second behind the video.
+    assert!((periods[0][4].as_f64().unwrap() + 0.5).abs() <= 0.1);
+    assert!((periods[0][5].as_f64().unwrap() - 10.5).abs() <= 0.1);
 
-    let found = rows(&router, &queries[2]).await;
-    assert_eq!(found[0][0], 1.0);
-    assert_eq!(found[0][1], "2026new_f1m2");
-    let first_play = rows(&router, &queries[2].replace(&replay, &id(0, 0))).await;
-    assert!(first_play[0][0].as_f64().unwrap().abs() > 60.0, "no export");
-
-    let seconds = rows(&router, &queries[3]).await;
+    let seconds = rows(&router, &queries[2]).await;
     for r in &seconds[6..24] {
         assert_eq!(r[1], 0.0, "stopped: {r}");
     }
@@ -210,18 +116,90 @@ async fn every_match_guide_query_finds_the_known_answer() {
         .sum();
     assert_eq!(shots, 3);
 
-    let lag = rows(&router, &queries[4]).await;
-    assert_eq!(lag[0][0], 0.5);
-    assert!(lag[0][2].as_f64().unwrap() > 0.95, "{}", lag[0]);
-
-    let faults = rows(&router, &queries[5]).await;
+    let faults = rows(&router, &queries[3]).await;
     assert_eq!(faults[0][0], "/Turret/BootFault");
     assert_eq!(faults[0][1], "1");
     assert_eq!(faults[0][2], replay);
-    let builds = rows(&router, &queries[6]).await;
+    let builds = rows(&router, &queries[4]).await;
     assert_eq!(builds[0][2], "aaa");
     assert_eq!(builds[1][2], "bbb");
-    assert_eq!(rows(&router, &queries[7]).await.len(), 3);
+    assert_eq!(rows(&router, &queries[5]).await.len(), 3);
+}
+
+#[tokio::test]
+async fn field_search_returns_usable_ids_and_ranges() {
+    let (_dir, router) = library();
+    let logs = rows(
+        &router,
+        "SELECT session_id, robot_id, source_id FROM sources ORDER BY filename",
+    )
+    .await;
+    let session = &logs[1][0];
+    let find = async |args: Value| invoke(&router, "find_fields", args).await;
+    let found = find(json!({"session_id":session,"text":"/"})).await;
+    let names: Vec<_> = found["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[1].as_str().unwrap())
+        .collect();
+    // Changing numbers, then other values that were logged more than once, then the rest.
+    assert_eq!(
+        names,
+        [
+            "/DriverStation/MatchTime",
+            "/RealOutputs/Drive/MeasuredLinearSpeed",
+            "/SystemStats/EpochTimeMicros",
+            "/Turret/BootFault",
+            "/DriverStation/Autonomous",
+            "/DriverStation/Enabled",
+            "/RealMetadata/GitSHA",
+            "/RealOutputs/Odometry/Robot",
+        ]
+    );
+    let one = find(json!({"session_id":session,"text":"/","limit":1})).await;
+    let first = &one["data"]["rows"][0];
+    assert_eq!(first[11], "8", "matches counts every signal");
+    assert_eq!(first[5], 0.0);
+    assert_eq!(first[6], 140.0);
+    assert_eq!(first[8], logs[1][2]);
+
+    let built = invoke(
+        &router,
+        "build_query",
+        json!({"field_ids":[first[0]],"clock":"match"}),
+    )
+    .await;
+    assert_eq!(built["data"]["match_key"], "2026new_f1m2", "{built}");
+    assert_eq!(built["data"]["clock"], "match_time_us");
+    let sql = built["data"]["sql"].as_str().unwrap();
+    let timer = rows(&router, sql).await;
+    // The log's first value, 20, appears up to one refresh after auto starts.
+    let start: i64 = timer[0][0].as_str().unwrap().parse().unwrap();
+    assert!((-200_000..700_000).contains(&start), "{start}");
+    assert_eq!(timer[0][1], 20.0);
+
+    let everywhere = find(json!({"robot":logs[1][1],"text":"BootFault"})).await;
+    assert_eq!(everywhere["data"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(everywhere["data"]["rows"][0][8], logs[2][2], "newest log");
+    let both = find(json!({"robot":logs[1][1],"session_id":session,"text":"x"})).await;
+    assert_eq!(both["error"]["code"], "invalid_arguments");
+
+    let unlinked = invoke(
+        &router,
+        "get_match_frames",
+        json!({"source_id":logs[2][2],"log_times_us":[1]}),
+    )
+    .await;
+    assert_eq!(unlinked["error"]["code"], "unaligned");
+    // A linked log reaches the video lookup, which has no file here.
+    let linked = invoke(
+        &router,
+        "get_match_frames",
+        json!({"source_id":logs[1][2],"log_times_us":[AUTO_US]}),
+    )
+    .await;
+    assert_eq!(linked["error"]["code"], "video_not_available");
 }
 
 #[tokio::test]

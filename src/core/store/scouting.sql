@@ -20,6 +20,18 @@ CREATE TABLE IF NOT EXISTS scouting_events (
     sha256 VARCHAR, event_id INTEGER, slot VARCHAR, analysis_frame INTEGER,
     match_time_us BIGINT, target VARCHAR, confidence DOUBLE, details_json VARCHAR
 );
+-- The match timer shown on the broadcast, and the frames that anchor the match.
+-- Queries read these columns, not the export's JSON.
+CREATE TABLE IF NOT EXISTS scouting_clock (
+    sha256 VARCHAR, analysis_frame INTEGER, match_time_us BIGINT, shown_s INTEGER
+);
+CREATE TABLE IF NOT EXISTS scouting_timing (
+    sha256 VARCHAR PRIMARY KEY, fps DOUBLE, fps_source VARCHAR,
+    match_start INTEGER, auto_end INTEGER, teleop_start INTEGER, match_end INTEGER,
+    scheduled_us BIGINT, has_cuts BOOLEAN
+);
+CREATE OR REPLACE VIEW scout_clock AS SELECT * FROM scout_matches JOIN scouting_clock USING(sha256);
+CREATE OR REPLACE VIEW scout_timing AS SELECT * FROM scout_matches JOIN scouting_timing USING(sha256);
 CREATE OR REPLACE VIEW scout_teams AS SELECT * FROM scout_matches JOIN scouting_teams USING(sha256);
 CREATE OR REPLACE VIEW scout_tracks AS
 SELECT m.match_key, t.team, t.withheld, p.* FROM scouting_tracks p
