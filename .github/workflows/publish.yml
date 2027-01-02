@@ -49,6 +49,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ubuntu-22.04
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Name
         id: name
         run: |
@@ -113,6 +114,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-2022
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: python -m pip install duckdb==2.0.0
       - run: python -m unittest discover -s tests -p test_package_server.py -v
       - run: cargo test --release --locked -- --test-threads=2
