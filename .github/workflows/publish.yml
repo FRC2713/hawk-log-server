@@ -28,6 +28,9 @@ jobs:
       tag: ${{ steps.name.outputs.tag }}
     env:
       HAWK_LOG_REVISION: ${{ github.sha }}
+      # .cargo/config.toml builds one at a time to spare Windows' pagefile. This
+      # runner has 4 cores and 16 GB, so use them.
+      CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,6 +44,11 @@ jobs:
         with:
           toolchain: 1.96.0
           components: rustfmt
+      # Keeps compiled dependencies, mostly DuckDB, until Cargo.lock or the
+      # toolchain changes. The server itself is always compiled.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-22.04
       - name: Name
         id: name
         run: |
@@ -100,6 +108,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
+      # Keeps compiled dependencies, mostly DuckDB, until Cargo.lock or the
+      # toolchain changes. The server itself is always compiled.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-2022
       - run: python -m pip install duckdb==2.0.0
       - run: python -m unittest discover -s tests -p test_package_server.py -v
       - run: cargo test --release --locked -- --test-threads=2
